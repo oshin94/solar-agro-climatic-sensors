@@ -1,4 +1,8 @@
-"""Parse SKY daily-generation reports shared in a WhatsApp group export.
+"""Input adapter: daily-generation reports shared in a WhatsApp group export.
+
+Reads the report format of the monitoring app used in the proof-of-concept
+study (Gujarat's SKY scheme). Other report formats need their own offsets
+or a new adapter that writes the same output table: date, farmer_id, kWh/kWp.
 
 Privacy by design: names and phone numbers are read only to look up a
 pseudonymous farmer ID (e.g. "P1") and are never written out. Senders who are
