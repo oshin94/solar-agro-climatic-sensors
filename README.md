@@ -108,8 +108,8 @@ LICENSE
 Requires Python 3.10 or later.
 
 ```bash
-git clone https://github.com/oshin94/solar-pump-sensing.git
-cd solar-pump-sensing
+git clone https://github.com/oshin94/solar-agro-climatic-sensors.git
+cd solar-agro-climatic-sensors
 pip install -r requirements.txt
 jupyter notebook analysis.ipynb
 ```
