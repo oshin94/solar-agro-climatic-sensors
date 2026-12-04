@@ -2,7 +2,7 @@
 
 Open analysis pipeline for using farmers' solar irrigation pumps as low-cost sensors of local climate conditions.
 
-Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar power and sell surplus electricity to the grid. The official app shows each farmer only their own system, so farmers started sharing their daily generation figures with each other to spot underperforming panels. This repository tests whether that same data can also estimate **solar irradiance (GHI)** and **cloud optical thickness (COT)** — turning panels farmers already own into a distributed sensing network, with no new hardware.
+Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar power and sell surplus electricity to the grid. The official app shows each farmer only their own system, so farmers started sharing their daily generation figures with each other to spot underperforming panels. This repository tests whether that same data can also estimate **solar irradiance (GHI)** and **cloud optical thickness (COT)** — turning panels farmers already own into a distributed sensing network, built on repurposed, low-cost hardware.
 
 **Paper:** Arnab Paul Choudhury, Swadhin Pradhan, Rahul Rathod and Aryan Yadav. 2026. *Beyond Irrigation: Exploring Digital Practices and Agro-Climatic Sensing in Farmer-Managed Solar Infrastructure.* IndiaHCI 2026. https://doi.org/10.1145/3860640.3860643
 
@@ -30,9 +30,9 @@ Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar powe
 
 ## Why this matters
 
-- **Maintenance:** solar pumps sit in remote fields. Dust, wiring damage and transformer faults cut generation and farmers' export income. Comparing output with nearby panels reveals faults quickly.
+- **Maintenance:** solar pumps sit in remote fields. Dust, wiring damage and transformer faults cut generation and farmers' export income. Comparing output with nearby panels can reveal faults early.
 - **Climate data gap:** satellite products are coarse (often 0.1°–1° grids, roughly 11–110 km), and ground weather stations are sparse in rural areas. Smallholders, who mostly farm under 2 hectares, need field-level data.
-- **An existing asset:** every panel's output depends mainly on sunlight. Because farmers are paid per unit exported, they keep panels clean, which makes the signal cleaner. Panels can therefore double as irradiance sensors.
+- **An existing asset:** every panel's output depends mainly on sunlight. Because farmers are paid per unit exported, they have a reason to keep panels clean and working, which is expected to keep the signal reliable. Panels can therefore double as irradiance sensors.
 
 ## How it works
 
@@ -46,7 +46,8 @@ src/whatsapp_parser.py ──► pseudonymous daily table (kWh per kWp, one colu
 src/analysis.py
   ├─ clean: treat zero as missing, drop months with < 10 reports
   ├─ pool: median, mean and max generation across farmers per day
-  ├─ merge: NASA POWER GHI and MODIS COT for the same days
+  ├─ merge: satellite GHI and cloud optical thickness for the same days
+  │          (NASA POWER; MODIS in the paper)
   ├─ fit:   GHI = α·Gen + c        COT = a·exp(b·Gen)
   └─ validate: Monte Carlo cross-validation (repeated 70:30 day splits)
             │
@@ -56,29 +57,26 @@ analysis.ipynb ──► figures and tables in results/
 
 ## Why this approach works
 
-- **No new hardware.** Panels farmers already own become sensors, so coverage grows with every installation, at almost no cost.
+- **Repurposed, low-cost hardware.** The solar panels farmers already own are the primary sensor, so coverage grows with every installation. Dedicated hardware is limited to low-cost reference sensors beside selected panels, powered by them.
 - **Strong signal from real-world data.** Even from voluntary, everyday reports, generation tracked satellite irradiance closely (R² up to 0.76), and cloud cover was captured directionally.
 - **Strength in numbers.** Taking the daily median across farmers' panels fitted irradiance better than any single panel (R² 0.76 vs 0.54–0.72), so the network gains from every farmer who joins.
 - **Farmer-led from the start.** The data comes from a practice farmers created themselves to look after their panels, so the network serves their own maintenance needs first.
 - **Simple and explainable.** Linear and exponential models that farmers, extension workers and researchers can understand and check.
-- **Ready to grow.** The same pipeline extends to more feeders and regions, ground sensors placed beside panels, and extra variables such as temperature, humidity and wind.
+- **Comparable across systems.** Generation is normalised by installed capacity (kWh/kWp), so panels of different sizes can be compared, and the satellite reference can be swapped (NASA POWER or MODIS).
 
 ## Roadmap
 
-The next step is to turn a practice farmers invented on WhatsApp into an open, farmer-governed tool, and to grow it from one feeder towards the wider SKY scheme (93 feeders, more than 4,000 farmers).
+**In place**
+- Parser that turns SKY app generation reports shared in chat into a pseudonymous daily table (kWh/kWp).
+- Pooling, GHI and COT models, and Monte Carlo cross-validation (this repository).
 
-**What exists today**
-- Two peer-reviewed studies of farmer-managed solar irrigation in Gujarat (CHI EA 2026, IndiaHCI 2026).
-- A working analysis pipeline (this repository) that turns shared generation reports into irradiance and cloud estimates.
-- A group of farmers already comparing their panels' output with each other, who want to continue and expand.
-
-**What comes next**
-1. **Co-design with farmers.** Shape the tool with farmers, including women in farm households, through farmer-led sessions in local languages. Agree consent and data rules together.
-2. **A farmer-owned comparison tool.** Farmers compare generation privately and anonymously, see flags for underperforming panels, decide who sees their data, and can withdraw at any time. It works alongside the messaging apps farmers already use, without depending on any one of them.
-3. **Pilot across more feeders.** Onboard more farmers and feeders, and check fault flags against field visits.
-4. **Ground validation.** Compare estimates with reference weather sensors placed beside panels, added only where needed.
-5. **Richer sensing.** Add temperature, humidity and wind, and improve the models once the baseline holds.
-6. **Open release.** Publish code, guides and findings openly so other states and schemes, such as PM-KUSUM Component C, can reuse the approach. Farmers' data stays private.
+**Next**
+1. **Consent-based data intake.** Collect daily generation directly from farmers who opt in, alongside the messaging apps they already use and not tied to any one of them. Pseudonymise at intake and validate each report's format.
+2. **Fault detection.** Flag panels whose normalised output falls well below the daily median of comparable nearby panels. Measure flag accuracy against faults confirmed on field visits.
+3. **Private peer comparison.** Show each farmer their own output against an anonymised view of their peers, with access rules set by the farmer and full deletion on withdrawal.
+4. **Low-cost ground reference.** Place low-cost irradiance and weather sensors beside selected panels, powered by them, to validate estimates at finer scale than a satellite grid cell.
+5. **Better models.** Add panel temperature, humidity and wind; correct for orientation, shading and capacity differences; report uncertainty with every estimate.
+6. **Multi-feeder scale-up.** Extend the pipeline across feeders and compare panel-network irradiance maps with satellite products, building towards the wider SKY scheme (93 feeders, more than 4,000 farmers).
 
 ## Results in the paper
 
