@@ -1,0 +1,221 @@
+# Solar pumps as agro-climatic sensors
+
+Open analysis pipeline for using farmers' solar irrigation pumps as low-cost sensors of local climate conditions.
+
+Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar power and sell surplus electricity to the grid. The official app shows each farmer only their own system, so farmers started sharing their daily generation figures with each other to spot underperforming panels. This repository tests whether that same data can also estimate **solar irradiance (GHI)** and **cloud optical thickness (COT)** — turning panels farmers already own into a distributed sensing network, with no new hardware.
+
+**Paper:** Arnab Paul Choudhury, Swadhin Pradhan, Rahul Rathod and Aryan Yadav. 2026. *Beyond Irrigation: Exploring Digital Practices and Agro-Climatic Sensing in Farmer-Managed Solar Infrastructure.* IndiaHCI 2026. https://doi.org/10.1145/3860640.3860643
+
+**Related:** *Insights from Farmer-Managed Decentralized Solar Irrigation Systems*, CHI EA 2026. https://doi.org/10.1145/3772363.3798971
+
+> **About the data in this repository:** farmer generation data is **not** published. The demo runs on one continuous year (22 Jun 2024 – 18 Jun 2025) of **real, public NASA POWER** irradiance and cloud data, with **synthetic** generation for five imaginary farmers. The synthetic data is calibrated only to summary statistics published in the paper (per-farmer fits and correlations), so its results look similar to the paper's. Because it is built from the same GHI it is tested against, it demonstrates the *method* and is **not evidence**; see [data/README.md](data/README.md#how-the-synthetic-data-is-made).
+
+---
+
+## Contents
+
+1. [Why this matters](#why-this-matters)
+2. [How it works](#how-it-works)
+3. [Results in the paper](#results-in-the-paper)
+4. [Repository layout](#repository-layout)
+5. [Quick start](#quick-start)
+6. [Running on new data](#running-on-new-data)
+7. [Method details](#method-details)
+8. [Privacy and ethics](#privacy-and-ethics)
+9. [Limitations](#limitations)
+10. [Roadmap](#roadmap)
+11. [Citation and licence](#citation-and-licence)
+
+---
+
+## Why this matters
+
+- **Maintenance:** solar pumps sit in remote fields. Dust, wiring damage and transformer faults cut generation and farmers' export income. Comparing output with nearby panels reveals faults quickly.
+- **Climate data gap:** satellite products are coarse (often 0.1°–1° grids, roughly 11–110 km), and ground weather stations are sparse in rural areas. Smallholders, who mostly farm under 2 hectares, need field-level data.
+- **An existing asset:** every panel's output depends mainly on sunlight. Because farmers are paid per unit exported, they keep panels clean, which makes the signal cleaner. Panels can therefore double as irradiance sensors.
+
+## How it works
+
+```
+Farmers share daily generation reports
+            │
+            ▼
+src/whatsapp_parser.py ──► pseudonymous daily table (kWh per kWp, one column per farmer)
+            │                 names and phone numbers are never written out
+            ▼
+src/analysis.py
+  ├─ clean: treat zero as missing, drop months with < 10 reports
+  ├─ pool: median, mean and max generation across farmers per day
+  ├─ merge: NASA POWER GHI and MODIS COT for the same days
+  ├─ fit:   GHI = α·Gen + c        COT = a·exp(b·Gen)
+  └─ validate: Monte Carlo cross-validation (repeated 70:30 day splits)
+            │
+            ▼
+analysis.ipynb ──► figures and tables in results/
+```
+
+## Results in the paper
+
+Real data: 5 farmers with at least 25 reports each (of 11 in the study group), 110 days over three windows (22 Jun–10 Sep 2024, 17–23 Mar 2025, 18 May–17 Jun 2025). All panels have equal capacity.
+
+**Agreement between farmers:** daily generation correlates at 0.62–0.90 between farmer pairs, supporting peer comparison for fault detection.
+
+**Model fits on all days**
+
+| Model | Individual farmers, R² | Pooled (median / mean / max), R² |
+|---|---|---|
+| GHI, linear | 0.54–0.72 | 0.72–0.76 |
+| COT, exponential decay | 0.10–0.47 | 0.40–0.45 |
+
+**Monte Carlo cross-validation (10,000 splits, 70:30)**
+
+| Model | Pooled by | Mean R² | Std R² | Mean RMSE | Mean MAE |
+|---|---|---|---|---|---|
+| GHI | Median | 0.735 | 0.115 | 0.807 | 0.592 |
+| GHI | Mean | 0.711 | 0.114 | 0.846 | 0.641 |
+| GHI | Max | 0.689 | 0.132 | 0.875 | 0.656 |
+| COT | Median | 0.362 | 0.200 | 10.79 | 6.68 |
+| COT | Mean* | 0.303 | 0.277 | 11.05 | 7.67 |
+| COT | Max* | 0.347 | 0.193 | 10.97 | 6.58 |
+
+GHI in kWh/m²/day; COT is unitless.
+
+\* *Correction note:* in the original notebook, the COT Mean and Max rows of the cross-validation applied each other's fitted models. All GHI results, all full-data fits and the COT Median row are unaffected. The code in this repository selects models by name and does not have this issue. Corrected figures will be added after rerunning on the real data.
+
+**Takeaway:** generation tracks irradiance closely, and pooling several farmers improves estimates. Cloud thickness is captured directionally but less precisely.
+
+## Repository layout
+
+```
+analysis.ipynb                 full pipeline, runs top to bottom
+src/
+  analysis.py                  loading, pooling, models, cross-validation
+  whatsapp_parser.py           chat export -> pseudonymous daily table
+scripts/
+  make_synthetic_data.py       regenerates the synthetic generation file
+data/
+  sample_generation.csv        SYNTHETIC daily generation, 5 imaginary farmers, 362 days,
+                               calibrated to the paper's published statistics
+  nasa_power_daily.csv         real, public NASA POWER daily GHI and cloud optical depth
+  README.md                    file formats and sources
+results/                       figures and tables from the last run (demo data)
+requirements.txt
+LICENSE
+```
+
+## Quick start
+
+Requires Python 3.10 or later.
+
+```bash
+git clone https://github.com/oshin94/solar-pump-sensing.git
+cd solar-pump-sensing
+pip install -r requirements.txt
+jupyter notebook analysis.ipynb
+```
+
+Run all cells. The notebook writes to `results/`:
+
+| Output | What it shows |
+|---|---|
+| `timeseries.png` | daily generation per farmer, with GHI |
+| `farmer_correlation.png` | correlation between farmers' generation |
+| `model_fits.png` | GHI and COT fits on pooled median generation |
+| `ghi_fits.csv`, `cot_fits.csv` | fit parameters and R² per farmer and pool |
+| `cv_summary.csv`, `cv_r2_distribution.png` | cross-validation results |
+
+`N_ITER` in the first cell sets the number of cross-validation splits (default 1,000; the paper used 10,000). To regenerate the synthetic generation file: `python scripts/make_synthetic_data.py`.
+
+## Running on new data
+
+### 1. Generation table
+
+A CSV like `data/sample_generation.csv`: a `date` column (YYYY-MM-DD), then one column per farmer named `P1`, `P2`, … containing daily generation in **kWh per kWp**. Leave a cell empty when a farmer did not report.
+
+To build it from WhatsApp exports of SKY app reports, create a private ID map **outside this repository**:
+
+```csv
+account_name,farmer_id
+<name as shown in the chat>,P1
+<name as shown in the chat>,P2
+```
+
+then run:
+
+```bash
+python src/whatsapp_parser.py path/to/export.txt --id-map path/to/private/id_map.csv --out path/to/private/generation_daily.csv
+```
+
+The parser keeps only senders in the ID map, writes only the pseudonymous ID, the date and normalised generation, and treats each report as covering the previous day. It expects the SKY app's report format; a few rows should be checked against the original messages before analysis.
+
+### 2. GHI and cloud optical depth
+
+Download daily `ALLSKY_SFC_SW_DWN` (GHI) and `CLOUD_OD` (cloud optical depth) for the location of interest from the NASA POWER API, as CSV without header, e.g.:
+
+```
+https://power.larc.nasa.gov/api/temporal/daily/point?parameters=ALLSKY_SFC_SW_DWN,CLOUD_OD&community=RE&latitude=<lat>&longitude=<lon>&start=YYYYMMDD&end=YYYYMMDD&format=CSV&header=false
+```
+
+Both `YEAR,MO,DY` and `YEAR,DOY` layouts work; values in MJ/m²/day are converted to kWh/m²/day automatically. Use a grid-level location, not a farm's exact position.
+
+### 3. MODIS cloud optical thickness (alternative)
+
+The paper used the MODIS `MCD06COSP_D3_MODIS` daily product (NASA LAADS DAAC). A CSV with `date` and `Value` (daily mean cloud optical thickness) extracted from it can be used instead of NASA POWER `CLOUD_OD`.
+
+Then set `GEN_PATH` and `NASA_PATH` in the notebook's first cell. For a MODIS cloud file in the format above, replace `A.load_nasa_power_cloud(NASA_PATH)` with `A.load_cot(<path>)` in the loading cell.
+
+## Method details
+
+- **Normalisation:** generation is divided by installed capacity (kWh/kWp, "specific yield") so panels of different sizes are comparable.
+- **Cleaning:** zero generation is treated as missing; months with fewer than 10 reports are dropped; COT above 70 is excluded as unreliable.
+- **Pooling:** the daily median, mean and max across farmers reduce the effect of any single faulty or unreported panel.
+- **Models** (fitted with SciPy):
+  - GHI = α · Gen + c (linear regression)
+  - COT = a · e^(b · Gen) (non-linear least squares, exponential decay)
+- **Validation:** Monte Carlo cross-validation randomly splits days 70:30, fits on training days and scores held-out days by R², RMSE and MAE, repeated N times.
+- **Spatial matching:** all panels are compared to the satellite grid cell that contains them. Satellite data is coarser than the panel network, so the fits test day-to-day tracking, not spatial detail.
+
+## Privacy and ethics
+
+Generation data reveals a farmer's income, and some farmers hesitated to share it even with neighbours. This repository is designed so no farmer can be identified:
+
+- **No farmer data is published.** Real generation data is held by the authors and shared for research only with the farmers' consent.
+- **No identifiers.** No names, phone numbers, feeder, village or panel locations appear anywhere in the repository. Farmer IDs are arbitrary labels.
+- **Coarse location only.** The only coordinates used are those of the public satellite grid cell, roughly 100 km across.
+- **Raw files stay private.** `.gitignore` blocks chat exports, ID maps and generation tables. They should be kept outside the repository regardless.
+- **Consent.** Study participants gave informed consent, and the research followed the Menlo Report and ACM ethics guidelines. Any new data collection needs fresh consent for its purpose.
+
+Anyone reusing the parser should follow the same rules: pseudonymise at intake, never commit raw exports and publish only with consent.
+
+## Limitations
+
+- Small sample: 5 sites, 110 days, one region, mostly monsoon months.
+- Validation only against satellite products; ground pyranometers are needed.
+- Panels have equal capacity and similar setup; orientation, shading and other regions are untested.
+- Data collection was opportunistic: farmers reported voluntarily and inconsistently.
+- Simple, explainable models; temperature, humidity and wind are not yet used.
+
+## Roadmap
+
+- A farmer-owned tool for comparing generation privately and flagging underperforming panels
+- Onboarding more farmers and feeders, with farmers deciding who sees their data
+- Validation against a small number of ground sensors placed beside panels, powered by them
+- Additional variables (temperature, humidity, wind) and richer models
+- Corrected COT cross-validation figures from the real data
+
+## Citation and licence
+
+```bibtex
+@inproceedings{choudhury2026beyond,
+  title     = {Beyond Irrigation: Exploring Digital Practices and Agro-Climatic Sensing in Farmer-Managed Solar Infrastructure},
+  author    = {Choudhury, Arnab Paul and Pradhan, Swadhin and Rathod, Rahul and Yadav, Aryan},
+  booktitle = {Proceedings of the 17th International Conference of Human-Computer Interaction (HCI) Design \& Research (IndiaHCI 2026)},
+  year      = {2026},
+  publisher = {ACM},
+  doi       = {10.1145/3860640.3860643}
+}
+```
+
+Code is released under the MIT licence. GHI data is from NASA POWER (https://power.larc.nasa.gov).
+
+The authors thank the farmers who shared their experiences and data. Questions and contributions are welcome through GitHub issues.
