@@ -1,4 +1,4 @@
-# Solar pumps as agro-climatic sensors
+# Solar as agro-climatic sensors
 
 Open analysis pipeline for using farmers' solar irrigation pumps as low-cost sensors of local climate conditions.
 
