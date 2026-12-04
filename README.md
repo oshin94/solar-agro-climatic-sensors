@@ -16,14 +16,14 @@ Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar powe
 
 1. [Why this matters](#why-this-matters)
 2. [How it works](#how-it-works)
-3. [Results in the paper](#results-in-the-paper)
-4. [Repository layout](#repository-layout)
-5. [Quick start](#quick-start)
-6. [Running on new data](#running-on-new-data)
-7. [Method details](#method-details)
-8. [Privacy and ethics](#privacy-and-ethics)
-9. [Why this approach works](#why-this-approach-works)
-10. [Roadmap](#roadmap)
+3. [Why this approach works](#why-this-approach-works)
+4. [Roadmap](#roadmap)
+5. [Results in the paper](#results-in-the-paper)
+6. [Repository layout](#repository-layout)
+7. [Quick start](#quick-start)
+8. [Running on new data](#running-on-new-data)
+9. [Method details](#method-details)
+10. [Privacy and ethics](#privacy-and-ethics)
 11. [Citation and licence](#citation-and-licence)
 
 ---
@@ -53,6 +53,32 @@ src/analysis.py
             ▼
 analysis.ipynb ──► figures and tables in results/
 ```
+
+## Why this approach works
+
+- **No new hardware.** Panels farmers already own become sensors, so coverage grows with every installation, at almost no cost.
+- **Strong signal from real-world data.** Even from voluntary, everyday reports, generation tracked satellite irradiance closely (R² up to 0.76), and cloud cover was captured directionally.
+- **Strength in numbers.** Taking the daily median across farmers' panels fitted irradiance better than any single panel (R² 0.76 vs 0.54–0.72), so the network gains from every farmer who joins.
+- **Farmer-led from the start.** The data comes from a practice farmers created themselves to look after their panels, so the network serves their own maintenance needs first.
+- **Simple and explainable.** Linear and exponential models that farmers, extension workers and researchers can understand and check.
+- **Ready to grow.** The same pipeline extends to more feeders and regions, ground sensors placed beside panels, and extra variables such as temperature, humidity and wind.
+
+## Roadmap
+
+The next step is to turn a practice farmers invented on WhatsApp into an open, farmer-governed tool, and to grow it from one feeder towards the wider SKY scheme (93 feeders, more than 4,000 farmers).
+
+**What exists today**
+- Two peer-reviewed studies of farmer-managed solar irrigation in Gujarat (CHI EA 2026, IndiaHCI 2026).
+- A working analysis pipeline (this repository) that turns shared generation reports into irradiance and cloud estimates.
+- A group of farmers already comparing their panels' output with each other, who want to continue and expand.
+
+**What comes next**
+1. **Co-design with farmers.** Shape the tool with farmers, including women in farm households, through farmer-led sessions in local languages. Agree consent and data rules together.
+2. **A farmer-owned comparison tool.** Farmers compare generation privately and anonymously, see flags for underperforming panels, decide who sees their data, and can withdraw at any time. It works alongside the messaging apps farmers already use, without depending on any one of them.
+3. **Pilot across more feeders.** Onboard more farmers and feeders, and check fault flags against field visits.
+4. **Ground validation.** Compare estimates with reference weather sensors placed beside panels, added only where needed.
+5. **Richer sensing.** Add temperature, humidity and wind, and improve the models once the baseline holds.
+6. **Open release.** Publish code, guides and findings openly so other states and schemes, such as PM-KUSUM Component C, can reuse the approach. Farmers' data stays private.
 
 ## Results in the paper
 
@@ -186,23 +212,6 @@ Generation data reveals a farmer's income, and some farmers hesitated to share i
 - **Consent.** Study participants gave informed consent, and the research followed the Menlo Report and ACM ethics guidelines. Any new data collection needs fresh consent for its purpose.
 
 Anyone reusing the parser should follow the same rules: pseudonymise at intake, never commit raw exports and publish only with consent.
-
-## Why this approach works
-
-- **No new hardware.** Panels farmers already own become sensors, so coverage grows with every installation, at almost no cost.
-- **Strong signal from real-world data.** Even from voluntary, everyday reports, generation tracked satellite irradiance closely (R² up to 0.76), and cloud cover was captured directionally.
-- **Strength in numbers.** Taking the daily median across farmers' panels fitted irradiance better than any single panel (R² 0.76 vs 0.54–0.72), so the network gains from every farmer who joins.
-- **Farmer-led from the start.** The data comes from a practice farmers created themselves to look after their panels, so the network serves their own maintenance needs first.
-- **Simple and explainable.** Linear and exponential models that farmers, extension workers and researchers can understand and check.
-- **Ready to grow.** The same pipeline extends to more feeders and regions, ground sensors placed beside panels, and extra variables such as temperature, humidity and wind.
-
-## Roadmap
-
-- A farmer-owned tool for comparing generation privately and flagging underperforming panels
-- Onboarding more farmers and feeders, with farmers deciding who sees their data
-- Validation against a small number of ground sensors placed beside panels, powered by them
-- Additional variables (temperature, humidity, wind) and richer models
-- Corrected COT cross-validation figures from the real data
 
 ## Citation and licence
 
