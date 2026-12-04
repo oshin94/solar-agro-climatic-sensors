@@ -62,6 +62,7 @@ Steps:
 2. For each imaginary farmer, derive the mean and spread of generation implied by its published slope, intercept and r.
 3. Combine the GHI signal (weight r) with random variation (weight √(1−r²)). 35% of that random variation is shared by all farmers on a day (haze, local cloud the satellite misses), so farmers agree with each other about as much as in the study.
 4. Keep values between 0.05 and 7.5 kWh/kWp, a realistic daily range for a fixed panel in Gujarat.
+5. Insert one simulated fault so the peer-comparison flags have something to find: P4 runs at 40% of normal output from 10 to 23 January 2025.
 
 How closely it matches the paper:
 
