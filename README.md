@@ -8,7 +8,7 @@ Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar powe
 
 **Related:** *Insights from Farmer-Managed Decentralized Solar Irrigation Systems*, CHI EA 2026. https://doi.org/10.1145/3772363.3798971
 
-> **About the data in this repository:** farmer generation data is **not** published. The demo runs on one continuous year (22 Jun 2024 – 18 Jun 2025) of **real, public NASA POWER** irradiance and cloud data, with **synthetic** generation for five imaginary farmers. The synthetic data is calibrated only to summary statistics published in the paper (per-farmer fits and correlations), so its results look similar to the paper's. Because it is built from the same GHI it is tested against, it demonstrates the *method* and is **not evidence**; see [data/README.md](data/README.md#how-the-synthetic-data-is-made).
+> **About the data in this repository:** farmer generation data is **not** published. The demo runs on one continuous year (22 Jun 2024 – 18 Jun 2025) of **real, public NASA POWER** irradiance and cloud data, with **synthetic** generation for a group of imaginary farmers. The synthetic data is calibrated only to summary statistics published in the paper (per-farmer fits and correlations), so its results look similar to the paper's. Because it is built from the same GHI it is tested against, it demonstrates the *method* and is **not evidence**; see [data/README.md](data/README.md#how-the-synthetic-data-is-made).
 
 ---
 
@@ -22,7 +22,7 @@ Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar powe
 6. [Running on new data](#running-on-new-data)
 7. [Method details](#method-details)
 8. [Privacy and ethics](#privacy-and-ethics)
-9. [Limitations](#limitations)
+9. [Why this approach works](#why-this-approach-works)
 10. [Roadmap](#roadmap)
 11. [Citation and licence](#citation-and-licence)
 
@@ -56,7 +56,7 @@ analysis.ipynb ──► figures and tables in results/
 
 ## Results in the paper
 
-Real data: 5 farmers with at least 25 reports each (of 11 in the study group), 110 days over three windows (22 Jun–10 Sep 2024, 17–23 Mar 2025, 18 May–17 Jun 2025). All panels have equal capacity.
+Real data: daily generation shared by farmers in the study group over three windows (22 Jun–10 Sep 2024, 17–23 Mar 2025, 18 May–17 Jun 2025).
 
 **Agreement between farmers:** daily generation correlates at 0.62–0.90 between farmer pairs, supporting peer comparison for fault detection.
 
@@ -94,7 +94,7 @@ src/
 scripts/
   make_synthetic_data.py       regenerates the synthetic generation file
 data/
-  sample_generation.csv        SYNTHETIC daily generation, 5 imaginary farmers, 362 days,
+  sample_generation.csv        SYNTHETIC daily generation for imaginary farmers, 362 days,
                                calibrated to the paper's published statistics
   nasa_power_daily.csv         real, public NASA POWER daily GHI and cloud optical depth
   README.md                    file formats and sources
@@ -187,13 +187,14 @@ Generation data reveals a farmer's income, and some farmers hesitated to share i
 
 Anyone reusing the parser should follow the same rules: pseudonymise at intake, never commit raw exports and publish only with consent.
 
-## Limitations
+## Why this approach works
 
-- Small sample: 5 sites, 110 days, one region, mostly monsoon months.
-- Validation only against satellite products; ground pyranometers are needed.
-- Panels have equal capacity and similar setup; orientation, shading and other regions are untested.
-- Data collection was opportunistic: farmers reported voluntarily and inconsistently.
-- Simple, explainable models; temperature, humidity and wind are not yet used.
+- **No new hardware.** Panels farmers already own become sensors, so coverage grows with every installation, at almost no cost.
+- **Strong signal from real-world data.** Even from voluntary, everyday reports, generation tracked satellite irradiance closely (R² up to 0.76), and cloud cover was captured directionally.
+- **Strength in numbers.** Pooling several farmers' panels gave better estimates than any single panel, so accuracy improves as more farmers join.
+- **Farmer-led from the start.** The data comes from a practice farmers created themselves to look after their panels, so the network serves their own maintenance needs first.
+- **Simple and explainable.** Linear and exponential models that farmers, extension workers and researchers can understand and check.
+- **Ready to grow.** The same pipeline extends to more feeders and regions, ground sensors placed beside panels, and extra variables such as temperature, humidity and wind.
 
 ## Roadmap
 

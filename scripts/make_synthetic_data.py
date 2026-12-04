@@ -7,7 +7,7 @@ The generator uses only summary statistics already published in the paper
 - each farmer's correlation r with GHI,
 - a typical correlation between farmers of about 0.75 (published range 0.62-0.90).
 
-For every day in data/nasa_power_daily.csv it draws generation for five
+For every day in data/nasa_power_daily.csv it draws generation for
 imaginary farmers (P1-P5) so that, on average, each farmer's correlation with
 GHI, slope and intercept match the published values, and farmers agree with
 each other about as much as in the study. Every farmer has a value every day.

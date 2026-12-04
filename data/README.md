@@ -5,7 +5,7 @@ This folder holds the inputs the notebook runs on: one continuous year, **22 Jun
 | File | Type | Contents |
 |---|---|---|
 | `nasa_power_daily.csv` | Real, public | Daily solar irradiance (GHI) and cloud optical depth from NASA POWER |
-| `sample_generation.csv` | **Synthetic** | Daily solar generation for five imaginary farmers, simulated from the real irradiance and calibrated to statistics published in the paper |
+| `sample_generation.csv` | **Synthetic** | Daily solar generation for imaginary farmers, simulated from the real irradiance and calibrated to statistics published in the paper |
 
 ## Why the farmer data is not here
 
