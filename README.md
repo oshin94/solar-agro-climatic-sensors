@@ -191,7 +191,7 @@ Anyone reusing the parser should follow the same rules: pseudonymise at intake, 
 
 - **No new hardware.** Panels farmers already own become sensors, so coverage grows with every installation, at almost no cost.
 - **Strong signal from real-world data.** Even from voluntary, everyday reports, generation tracked satellite irradiance closely (R² up to 0.76), and cloud cover was captured directionally.
-- **Strength in numbers.** Pooling several farmers' panels gave better estimates than any single panel, so accuracy improves as more farmers join.
+- **Strength in numbers.** Taking the daily median across farmers' panels fitted irradiance better than any single panel (R² 0.76 vs 0.54–0.72), so the network gains from every farmer who joins.
 - **Farmer-led from the start.** The data comes from a practice farmers created themselves to look after their panels, so the network serves their own maintenance needs first.
 - **Simple and explainable.** Linear and exponential models that farmers, extension workers and researchers can understand and check.
 - **Ready to grow.** The same pipeline extends to more feeders and regions, ground sensors placed beside panels, and extra variables such as temperature, humidity and wind.
