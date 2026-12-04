@@ -152,3 +152,50 @@ def monte_carlo_cv(merged, n_iter=10000, test_size=0.3, seed=0):
 def summarise_cv(cv):
     return (cv.groupby(["model", "variable"])[["R2", "RMSE", "MAE"]]
               .agg(["mean", "std"]).round(3))
+
+
+# ---------- peer comparison ----------
+
+def peer_ratio(df, farmers=None, min_peer=1.0):
+    """Each panel's generation divided by the median of the *other* panels that day,
+    scaled so the panel's typical ratio is 1 (panels differ slightly in baseline).
+
+    A ratio near 1 means the panel performs like its peers; a sustained low
+    ratio suggests a fault (dust, wiring, inverter or grid-side trips).
+    """
+    farmers = farmers or farmer_cols(df)
+    g = df[farmers].replace(0, np.nan)
+    out = pd.DataFrame({"date": df["date"]})
+    for f in farmers:
+        others = g.drop(columns=f).median(axis=1)
+        others = others.where(others >= min_peer)
+        ratio = g[f] / others
+        out[f] = ratio / ratio.median()  # relative to this panel's own typical ratio
+    return out
+
+
+def flag_underperformance(df, threshold=0.6, window=7, min_days=5, farmers=None):
+    """Flag sustained underperformance from peer comparison.
+
+    A panel is low on a day when the rolling median (over `window` reports) of
+    its peer ratio is below `threshold`; runs of at least `min_days` low days
+    are returned as flags. The rolling median ignores one-off cloudy or
+    missed days. Returns farmer, start, end, days, mean_ratio.
+    """
+    ratios = peer_ratio(df, farmers)
+    rows = []
+    for f in [c for c in ratios.columns if c != "date"]:
+        r = ratios[["date", f]].dropna().reset_index(drop=True)
+        smooth = r[f].rolling(window, center=True, min_periods=3).median()
+        low = (smooth < threshold).to_numpy()
+        start = None
+        for i, is_low in enumerate(np.append(low, False)):
+            if is_low and start is None:
+                start = i
+            elif not is_low and start is not None:
+                if i - start >= min_days:
+                    seg = r.iloc[start:i]
+                    rows.append({"farmer": f, "start": seg["date"].iloc[0], "end": seg["date"].iloc[-1],
+                                 "days": i - start, "mean_ratio": round(seg[f].mean(), 2)})
+                start = None
+    return pd.DataFrame(rows, columns=["farmer", "start", "end", "days", "mean_ratio"])

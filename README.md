@@ -1,8 +1,17 @@
 # Solar as agro-climatic sensors
 
-Open analysis pipeline for using farmers' solar irrigation pumps as low-cost sensors of local climate conditions.
+Open-source pipeline that uses the daily output of distributed solar panels to detect underperforming systems and to estimate local solar irradiance and cloud cover.
 
-Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar power and sell surplus electricity to the grid. The official app shows each farmer only their own system, so farmers started sharing their daily generation figures with each other to spot underperforming panels. This repository tests whether that same data can also estimate **solar irradiance (GHI)** and **cloud optical thickness (COT)** — turning panels farmers already own into a distributed sensing network, built on repurposed, low-cost hardware.
+Grid-connected solar is spreading quickly across farms, homes and villages, especially in India, where farmers increasingly run solar pumps that irrigate fields and sell surplus power to the grid. Every one of these systems already logs how much energy it produces each day. Owners typically see only their own system, yet comparing output across neighbouring systems can reveal faults, and because output depends mainly on sunlight, the same numbers carry information about local weather.
+
+This repository turns that daily generation data into two things:
+
+- **Peer comparison and fault flags:** each system is compared with its neighbours to spot sustained underperformance.
+- **Agro-climatic estimates:** daily **solar irradiance (GHI)** and **cloud optical thickness (COT)**, validated against satellite data.
+
+The result is a distributed sensing network built on repurposed, low-cost hardware: the solar systems people already own.
+
+**Proof of concept.** The method was developed and tested with farmers in Gujarat's Suryashakti Kisan Yojana (SKY), a grid-connected solar irrigation scheme, where farmers had begun sharing daily generation figures with each other to spot underperforming panels.
 
 **Paper:** Arnab Paul Choudhury, Swadhin Pradhan, Rahul Rathod and Aryan Yadav. 2026. *Beyond Irrigation: Exploring Digital Practices and Agro-Climatic Sensing in Farmer-Managed Solar Infrastructure.* IndiaHCI 2026. https://doi.org/10.1145/3860640.3860643
 
@@ -30,7 +39,7 @@ Under Gujarat's Suryashakti Kisan Yojana (SKY), farmers irrigate with solar powe
 
 ## Why this matters
 
-- **Maintenance:** solar pumps sit in remote fields. Dust, wiring damage and transformer faults cut generation and farmers' export income. Comparing output with nearby panels can reveal faults early.
+- **Maintenance:** distributed solar systems, such as pumps in remote fields, are hard to monitor. Dust, wiring damage and grid-side faults cut generation and owners' export income. Comparing output with nearby systems can reveal faults early.
 - **Climate data gap:** satellite products are coarse (often 0.1°–1° grids, roughly 11–110 km), and ground weather stations are sparse in rural areas. Smallholders, who mostly farm under 2 hectares, need field-level data.
 - **An existing asset:** every panel's output depends mainly on sunlight. Because farmers are paid per unit exported, they have a reason to keep panels clean and working, which is expected to keep the signal reliable. Panels can therefore double as irradiance sensors.
 
@@ -45,6 +54,7 @@ src/whatsapp_parser.py ──► pseudonymous daily table (kWh per kWp, one colu
             ▼
 src/analysis.py
   ├─ clean: treat zero as missing, drop months with < 10 reports
+  ├─ compare: each panel vs the median of its peers → fault flags
   ├─ pool: median, mean and max generation across farmers per day
   ├─ merge: satellite GHI and cloud optical thickness for the same days
   │          (NASA POWER; MODIS in the paper)
@@ -67,16 +77,17 @@ analysis.ipynb ──► figures and tables in results/
 ## Roadmap
 
 **In place**
-- Parser that turns SKY app generation reports shared in chat into a pseudonymous daily table (kWh/kWp).
-- Pooling, GHI and COT models, and Monte Carlo cross-validation (this repository).
+- **Ingestion:** parser for daily generation reports shared as chat messages, pseudonymised at intake and normalised to kWh/kWp.
+- **Peer comparison:** each system's output relative to its neighbours, with sustained-underperformance flags.
+- **Sensing models:** pooled GHI and COT estimation with Monte Carlo cross-validation against satellite data.
 
 **Next**
-1. **Consent-based data intake.** Collect daily generation directly from farmers who opt in, alongside the messaging apps they already use and not tied to any one of them. Pseudonymise at intake and validate each report's format.
-2. **Fault detection.** Flag panels whose normalised output falls well below the daily median of comparable nearby panels. Measure flag accuracy against faults confirmed on field visits.
-3. **Private peer comparison.** Show each farmer their own output against an anonymised view of their peers, with access rules set by the farmer and full deletion on withdrawal.
-4. **Low-cost ground reference.** Place low-cost irradiance and weather sensors beside selected panels, powered by them, to validate estimates at finer scale than a satellite grid cell.
-5. **Better models.** Add panel temperature, humidity and wind; correct for orientation, shading and capacity differences; report uncertainty with every estimate.
-6. **Multi-feeder scale-up.** Extend the pipeline across feeders and compare panel-network irradiance maps with satellite products, building towards the wider SKY scheme (93 feeders, more than 4,000 farmers).
+1. **More data sources.** Adapters for inverter and monitoring-portal exports, meter readings and simple form or SMS submissions, feeding one common daily schema.
+2. **Tuned fault detection.** Calibrate flag thresholds against field-verified faults, and add diagnosis of likely causes (soiling, partial shading, grid trips, wiring) from the shape and duration of each drop.
+3. **Low-cost reference node.** An open hardware design for an irradiance and temperature sensor that sits beside a panel and runs off it, for ground validation at finer scale than a satellite grid cell.
+4. **Richer models.** Panel temperature, humidity and wind as inputs; corrections for tilt, orientation and capacity; uncertainty with every estimate.
+5. **Spatial estimates.** Interpolate across many systems to produce local irradiance and cloud maps, and compare them with satellite products.
+6. **Service and interface.** Package the pipeline as a library and API, with a privacy-preserving view where each owner sees their own system against an anonymised view of their peers.
 
 ## Results in the paper
 
@@ -144,6 +155,7 @@ Run all cells. The notebook writes to `results/`:
 |---|---|
 | `timeseries.png` | daily generation per farmer, with GHI |
 | `farmer_correlation.png` | correlation between farmers' generation |
+| `fault_flags.png`, `fault_flags.csv` | each panel's output relative to its peers, with flagged periods |
 | `model_fits.png` | GHI and COT fits on pooled median generation |
 | `ghi_fits.csv`, `cot_fits.csv` | fit parameters and R² per farmer and pool |
 | `cv_summary.csv`, `cv_r2_distribution.png` | cross-validation results |

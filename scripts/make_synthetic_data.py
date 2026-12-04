@@ -42,6 +42,7 @@ PUBLISHED = {
 SHARED = 0.35
 # Physical ceiling: a fixed panel in Gujarat rarely exceeds ~7.5 kWh/kWp in a day.
 MAX_GEN = 7.5
+FAULT_START, FAULT_END = "2025-01-10", "2025-01-23"
 
 
 def main(seed=42):
@@ -64,6 +65,11 @@ def main(seed=42):
         other = np.sqrt(SHARED) * shared + np.sqrt(1 - SHARED) * own
         values = mean_gen + sd_gen * (r * z + np.sqrt(1 - r ** 2) * other)
         gen[farmer] = np.round(np.clip(values, 0.05, MAX_GEN), 2)
+
+    # One simulated fault so the peer-comparison flags have something to find:
+    # P4 drops to 40% of normal output for two weeks (e.g. a wiring fault).
+    fault = (pd.to_datetime(gen["date"]) >= FAULT_START) & (pd.to_datetime(gen["date"]) <= FAULT_END)
+    gen.loc[fault, "P4"] = (gen.loc[fault, "P4"] * 0.4).round(2)
 
     gen.to_csv(DATA / "sample_generation.csv", index=False)
     print(f"Wrote synthetic data/sample_generation.csv: {len(gen)} days x {len(PUBLISHED)} farmers")
