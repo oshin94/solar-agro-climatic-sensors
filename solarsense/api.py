@@ -19,6 +19,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
+from .faults import flag_underperformance
 from .groundwater import PumpSpec, estimate_abstraction
 from .nasa import fetch_power
 from .sensing import Calibration, calibrate, estimate_cot, estimate_ghi, pool_generation
@@ -27,14 +28,14 @@ app = FastAPI(
     title="solarsense",
     version=__version__,
     description=(
-        "Estimate solar irradiance (GHI), cloud optical thickness (COT) and "
-        "groundwater abstraction from the energy data solar pumps and panels "
+        "Flag underperforming systems and estimate solar irradiance (GHI), "
+        "cloud optical thickness (COT) and groundwater abstraction from the energy data solar pumps and panels "
         "already record. Estimates come with uncertainty bands and should be "
         "read as indicative, not as measurements."
     ),
 )
 
-Output = Literal["ghi", "cot", "groundwater"]
+Output = Literal["faults", "ghi", "cot", "groundwater"]
 
 
 # ---------- request models ----------
@@ -107,9 +108,13 @@ class EstimateRequest(BaseModel):
     calibration: CalibrationInput | None = None
     consumption: list[ConsumptionRecord] | None = None
     groundwater: GroundwaterInput | None = None
+    fault_threshold: float = Field(0.6, gt=0, lt=1, description="Flag when output falls below this share of peers.")
+    fault_min_days: int = Field(5, ge=1, description="Minimum run of low days to flag.")
 
     @model_validator(mode="after")
     def inputs_for_outputs(self):
+        if "faults" in self.outputs and not self.generation:
+            raise ValueError("faults need generation records from at least 3 systems.")
         if {"ghi", "cot"} & set(self.outputs):
             if not self.generation:
                 raise ValueError("ghi/cot need generation records.")
@@ -179,8 +184,21 @@ def calibrate_endpoint(req: CalibrateRequest):
 
 @app.post("/estimate")
 def estimate(req: EstimateRequest):
-    """Return the requested outputs: any of ghi, cot, groundwater."""
+    """Return the requested outputs: any of faults, ghi, cot, groundwater."""
     resp: dict = {"outputs": req.outputs, "notes": []}
+
+    if "faults" in req.outputs:
+        recs = pd.DataFrame([{"date": r.date, "gen": r.gen_kwh_per_kwp, "system_id": r.system_id}
+                             for r in req.generation])
+        try:
+            flags = flag_underperformance(recs, threshold=req.fault_threshold, min_days=req.fault_min_days)
+        except ValueError as e:
+            raise HTTPException(422, f"faults: {e}") from e
+        for c in ("start", "end"):
+            flags[c] = pd.to_datetime(flags[c]).dt.strftime("%Y-%m-%d")
+        resp["faults"] = flags.to_dict("records")
+        resp["notes"].append("faults: each flag is a period of sustained low output relative to peers; "
+                             "check it in the field before acting.")
 
     if {"ghi", "cot"} & set(req.outputs):
         gen = _gen_series(req.generation)

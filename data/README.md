@@ -99,7 +99,7 @@ python scripts/make_synthetic_consumption.py
 
 ## Running on new data
 
-Real data should be kept **outside this repository**; the notebook reads it through `GEN_PATH` and `NASA_PATH` in its first cell, and the API receives it per request without storing it. File formats and the parser are described in the main [README](../README.md#running-on-new-data). The repository's `.gitignore` also blocks common raw-data files as an extra safeguard, not a substitute.
+Real data should be kept **outside this repository**; the notebook reads it through `GEN_PATH` and `NASA_PATH` in its first cell, and the API receives it per request without storing it. File formats and the parser are described in the main [README](../README.md#bring-your-own-data). The repository's `.gitignore` also blocks common raw-data files as an extra safeguard, not a substitute.
 
 ## Licence
 

@@ -1,10 +1,11 @@
-"""solarsense: estimate irradiance, cloud thickness and groundwater abstraction
+"""solarsense: flag faults and estimate irradiance, cloud thickness and groundwater abstraction
 from the energy data that solar pumps and panels already record.
 
     from solarsense import calibrate, estimate_ghi, estimate_cot, estimate_abstraction
 
 See the README for the method, its limits and the REST API.
 """
+from .faults import flag_underperformance, peer_ratios
 from .sensing import Calibration, calibrate, estimate_cot, estimate_ghi, pool_generation
 from .groundwater import (
     PumpSpec,
@@ -15,6 +16,8 @@ from .groundwater import (
 )
 
 __all__ = [
+    "flag_underperformance",
+    "peer_ratios",
     "Calibration",
     "calibrate",
     "estimate_ghi",

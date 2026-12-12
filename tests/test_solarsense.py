@@ -177,3 +177,26 @@ def test_missing_inputs_give_clear_errors(client):
     r = client.post("/estimate", json={"outputs": ["ghi"], "generation": [
         {"date": "2025-01-01", "gen_kwh_per_kwp": 4.0}]})
     assert r.status_code == 422
+
+
+# ---------- faults ----------
+
+def test_fault_flags_find_simulated_fault(demo):
+    from solarsense import flag_underperformance
+    long, _ = demo
+    flags = flag_underperformance(long)
+    p4 = flags[flags.system_id == "P4"]
+    assert ((p4.start <= "2025-01-20") & (p4.end >= "2025-01-12")).any()
+
+
+def test_faults_endpoint(client, demo):
+    long, _ = demo
+    r = client.post("/estimate", json={"outputs": ["faults"], "generation": _gen_records(long)})
+    assert r.status_code == 200, r.text
+    assert any(f["system_id"] == "P4" and f["start"].startswith("2025-01") for f in r.json()["faults"])
+
+
+def test_faults_need_three_systems(client):
+    gen = [{"date": f"2025-01-{d:02d}", "gen_kwh_per_kwp": 4.0, "system_id": s}
+           for d in range(1, 20) for s in ("A", "B")]
+    assert client.post("/estimate", json={"outputs": ["faults"], "generation": gen}).status_code == 422
