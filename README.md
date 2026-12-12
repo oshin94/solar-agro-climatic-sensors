@@ -24,13 +24,13 @@ pip install -e ".[api]"
 uvicorn solarsense.api:app --reload
 ```
 
-Open http://127.0.0.1:8000/docs to try every endpoint in the browser, or send a request:
+Open <http://127.0.0.1:8000/docs> to try every endpoint in the browser, or send a request:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/estimate -H "Content-Type: application/json" -d '{
   "outputs": ["groundwater"],
   "consumption": [{"date": "2024-06-22", "energy_kwh": 26.0, "system_id": "P1"}],
-  "groundwater": {"pump": {"depth_to_water_m": 40, "extra_head_m": 5, "efficiency": 0.4}}
+  "groundwater": {"pump": {"depth_to_water_m": 40, "extra_head_m": 5, "efficiency": 0.4, "efficiency_low": 0.35, "efficiency_high": 0.45}}
 }'
 ```
 
@@ -76,7 +76,7 @@ curl -X POST http://127.0.0.1:8000/estimate -H "Content-Type: application/json" 
   "generation": [{"date": "2024-06-22", "gen_kwh_per_kwp": 4.4, "system_id": "P1"}],
   "calibration": {"location": {"lat": 22.5, "lon": 72.5}},
   "consumption": [{"date": "2024-06-22", "energy_kwh": 26.0, "system_id": "P1"}],
-  "groundwater": {"pump": {"depth_to_water_m": 40, "extra_head_m": 5, "efficiency": 0.4}}
+  "groundwater": {"pump": {"depth_to_water_m": 40, "extra_head_m": 5, "efficiency": 0.4, "efficiency_low": 0.35, "efficiency_high": 0.45}}
 }
 ```
 
@@ -92,7 +92,7 @@ Only the inputs for the outputs you ask for are needed.
 
 **Calibration options**
 
-- `location`: latitude and longitude; NASA POWER data is fetched automatically. Coordinates are rounded to a 0.5° grid first, so no farm can be located from a request.
+- `location`: latitude and longitude; NASA POWER data is fetched automatically (coordinates are rounded to a 0.5° grid first).
 - `reference`: your own daily `ghi` and/or `cot` (a pyranometer, weather station or other satellite product).
 - `coefficients`: saved from an earlier `/calibrate` call for the same place, so no reference data is needed again.
 
@@ -113,8 +113,8 @@ Shortened, from the demo data:
   "calibration": {"ghi_slope": 0.956, "ghi_intercept": 1.593, "ghi_r2": 0.763, "n_days": 362, "source": "user"},
   "ghi": [{"date": "2024-06-22", "ghi": 4.77, "ghi_low": 3.39, "ghi_high": 6.16, "in_calibration_range": true}],
   "groundwater": {
-    "method": {"method": "physics", "head_m": 45.0, "efficiency": 0.4, "cf_m3_per_kwh": 3.262},
-    "totals": [{"system_id": "P1", "abstraction_m3": 14444.4, "abstraction_low_m3": 14444.4, "abstraction_high_m3": 14444.4}],
+    "method": {"method": "physics", "head_m": 45.0, "cf_m3_per_kwh": 3.262, "cf_range": [2.854, 3.67]},
+    "totals": [{"system_id": "P1", "abstraction_m3": 14444.4, "abstraction_low_m3": 12638.8, "abstraction_high_m3": 16249.9}],
     "daily": ["..."]
   },
   "notes": ["groundwater: needs pumping energy consumed, not generation; ..."]
@@ -131,7 +131,8 @@ pip install -e .
 
 ```python
 import pandas as pd
-from solarsense import flag_underperformance, calibrate, estimate_ghi, pool_generation, estimate_abstraction, PumpSpec
+from solarsense import (PumpSpec, calibrate, estimate_abstraction, estimate_ghi,
+                        flag_underperformance, pool_generation)
 from solarsense.nasa import fetch_power
 
 # records: one row per system per day, e.g.
@@ -153,13 +154,16 @@ water, info = estimate_abstraction(energy_kwh, cf=2.0, cf_low=1.6, cf_high=2.4) 
 
 Any source works if it can produce daily energy per system: inverter or monitoring-portal exports, meter readings, scheme apps or simple forms. Normalise generation by installed capacity (kWh/kWp) so systems of different sizes compare fairly, and keep raw files **outside this repository**.
 
-For the API and library, send one record per system per day (`date`, `system_id`, value). The notebook instead reads the wide table below; `df.melt(id_vars="date", var_name="system_id", value_name="gen")` converts between them.
+| Data | Format | Example file |
+|---|---|---|
+| Generation | one row per system per day: `date`, `system_id`, `gen` (kWh/kWp) | `data/sample_generation.csv` (wide: one column per system) |
+| Pumping energy | one row per system per day: `date`, `system_id`, `energy_kwh` consumed | `data/sample_consumption.csv` |
 
-### 1. Generation table
+Convert a wide table to rows with `df.melt(id_vars="date", var_name="system_id", value_name="gen")`. For groundwater, also have a measured conversion factor for the pump and aquifer, or its depth to water, extra head and efficiency.
 
-A CSV like `data/sample_generation.csv`: a `date` column (YYYY-MM-DD), then one column per farmer named `P1`, `P2`, … containing daily generation in **kWh per kWp**. Leave a cell empty when a farmer did not report.
+### From chat reports
 
-To build it from WhatsApp exports of SKY app reports, create a private ID map **outside this repository**:
+Where farmers share daily reports in a WhatsApp group (as in SKY), the parser builds the generation table. Create a private ID map **outside this repository**:
 
 ```csv
 account_name,farmer_id
@@ -175,52 +179,24 @@ python src/whatsapp_parser.py path/to/export.txt --id-map path/to/private/id_map
 
 The parser keeps only senders in the ID map, writes only the pseudonymous ID, the date and normalised generation, and treats each report as covering the previous day. It expects the SKY app's report format; a few rows should be checked against the original messages before analysis.
 
-### 2. GHI and cloud optical depth
-
-Needed only for the notebook or a `reference` calibration; with `calibration.location`, the API fetches this for you.
-
-Download daily `ALLSKY_SFC_SW_DWN` (GHI) and `CLOUD_OD` (cloud optical depth) for the location of interest from the NASA POWER API, as CSV without header, e.g.:
-
-```
-https://power.larc.nasa.gov/api/temporal/daily/point?parameters=ALLSKY_SFC_SW_DWN,CLOUD_OD&community=RE&latitude=<lat>&longitude=<lon>&start=YYYYMMDD&end=YYYYMMDD&format=CSV&header=false
-```
-
-Both `YEAR,MO,DY` and `YEAR,DOY` layouts work; values in MJ/m²/day are converted to kWh/m²/day automatically. Use a grid-level location, not a farm's exact position.
-
-### 3. MODIS cloud optical thickness (alternative)
-
-The paper used the MODIS `MCD06COSP_D3_MODIS` daily product (NASA LAADS DAAC). A CSV with `date` and `Value` (daily mean cloud optical thickness) extracted from it can be used instead of NASA POWER `CLOUD_OD`.
-
-Then set `GEN_PATH` and `NASA_PATH` in the notebook's first cell. For a MODIS cloud file in the format above, replace `A.load_nasa_power_cloud(NASA_PATH)` with `A.load_cot(<path>)` in the loading cell.
-
-### 4. Pumping energy, for groundwater estimates
-
-A CSV like `data/sample_consumption.csv`: `date`, `system_id` and `energy_kwh`, the energy the pump **consumed** each day (not generation or export). Solar pump controllers and scheme apps such as SKY's usually report it separately. Add either a measured conversion factor for the pump and aquifer, or the depth to water, extra head and pump efficiency.
-
 ## Privacy and data governance
 
 Generation data reveals a farmer's income and pumping data reveals how much water they use, so the tools are designed so no farmer can be identified:
 
 - **The API stores nothing.** Data in a request is used for that request only; the code does not save or log it.
-- **Pseudonymous by design.** Send labels such as `P1`, never names or phone numbers. The chat parser writes only pseudonymous IDs.
+- **Pseudonymous by design.** Send labels such as `P1`, never names or phone numbers; the chat parser writes only pseudonymous IDs.
 - **Coarse location only.** Coordinates are rounded to a 0.5° satellite grid before contacting NASA POWER.
-- **No farmer data is published.** Real generation and pumping data is held by the authors and shared for research only with farmers' consent. `.gitignore` blocks chat exports, ID maps and generation tables.
-- **Farmers decide.** The project is built with farmers, not extracted from them; data governance with farmer collectives is the first item on the roadmap.
-- **Consent.** Study participants gave informed consent, and the research followed the Menlo Report and ACM ethics guidelines. Any new data collection needs fresh consent for its purpose.
+- **No farmer data is published.** Real data is held by the authors and shared for research only with farmers' consent; `.gitignore` blocks chat exports, ID maps and generation tables.
+- **Farmers decide.** Built with farmers, not extracted from them. Study participants gave informed consent (Menlo Report and ACM guidelines), and any new collection needs fresh consent for its purpose.
 
-Anyone deploying these tools should follow the same rules: pseudonymise at intake, never commit raw data and share only with consent.
+Anyone deploying these tools should do the same: pseudonymise at intake, never commit raw data, share only with consent.
 
 ## Roadmap
 
-**In place**
-- **Ingestion:** parser for daily generation reports shared as chat messages, pseudonymised at intake and normalised to kWh/kWp.
-- **Peer comparison:** each system's output relative to its neighbours, with sustained-underperformance flags (in the API as `faults`).
-- **Sensing models:** pooled GHI and COT estimation with Monte Carlo cross-validation against satellite data.
-- **Groundwater abstraction:** energy-to-water estimates from a measured conversion factor or pump physics.
-- **API and library:** `solarsense`, with local calibration (own reference data or NASA POWER), uncertainty bands and tests.
-- **Demo data:** a year of real NASA POWER data with synthetic generation and pumping energy, so everything runs without any farmer data.
+**In place:** chat-report parser, peer-comparison fault flags, GHI/COT models validated against satellite data, groundwater estimates, the `solarsense` API and library with tests, and a runnable demo dataset.
 
 **Next**
+
 1. **Data governance with farmers.** Co-design consent agreements and sharing rules with farmer collectives, so farmers decide what is shared, with whom and for what.
 2. **Local-language farmer notes.** Turn farmers' voice and text notes (for example in Gujarati) into structured fault reports, alongside the numbers.
 3. **More data sources.** Adapters for inverter and monitoring-portal exports, meter readings and simple form or SMS submissions, feeding one common daily schema.
@@ -243,7 +219,7 @@ Please run `pytest` before opening a pull request.
 ## Repository layout
 
 ```
-analysis.ipynb                 full pipeline, runs top to bottom (incl. groundwater)
+analysis.ipynb                 reproduces the paper's analysis, plus groundwater
 solarsense/                    installable library and REST API
   faults.py                    peer comparison and underperformance flags
   sensing.py                   pooling, local calibration, GHI and COT estimates
@@ -277,29 +253,25 @@ LICENSE
 
 The method was developed and tested with farmers in Gujarat's Suryashakti Kisan Yojana (SKY), a grid-connected solar irrigation scheme, where farmers had begun sharing daily generation figures with each other to spot underperforming panels. The same systems also record the energy used for pumping, which is the basis for the groundwater estimates.
 
-**Paper:** Arnab Paul Choudhury, Swadhin Pradhan, Rahul Rathod and Aryan Yadav. 2026. *Beyond Irrigation: Exploring Digital Practices and Agro-Climatic Sensing in Farmer-Managed Solar Infrastructure.* IndiaHCI 2026. https://doi.org/10.1145/3860640.3860643
+**Paper:** Arnab Paul Choudhury, Swadhin Pradhan, Rahul Rathod and Aryan Yadav. 2026. *Beyond Irrigation: Exploring Digital Practices and Agro-Climatic Sensing in Farmer-Managed Solar Infrastructure.* IndiaHCI 2026. [doi:10.1145/3860640.3860643](https://doi.org/10.1145/3860640.3860643)
 
-**Related:** *Insights from Farmer-Managed Decentralized Solar Irrigation Systems*, CHI EA 2026. https://doi.org/10.1145/3772363.3798971
+**Related:** *Insights from Farmer-Managed Decentralized Solar Irrigation Systems*, CHI EA 2026. [doi:10.1145/3772363.3798971](https://doi.org/10.1145/3772363.3798971)
 
-**Groundwater method:** builds on Alam, Pavelic, Sikka et al. 2023, *Energy consumption as a proxy to estimate groundwater abstraction in irrigation*, Groundwater for Sustainable Development. https://doi.org/10.1016/j.gsd.2023.101035
+**Groundwater method:** builds on Alam, Pavelic, Sikka et al. 2023, *Energy consumption as a proxy to estimate groundwater abstraction in irrigation*, Groundwater for Sustainable Development. [doi:10.1016/j.gsd.2023.101035](https://doi.org/10.1016/j.gsd.2023.101035)
 
 ### Why this matters
 
 - **Maintenance:** distributed solar systems, such as pumps in remote fields, are hard to monitor. Dust, wiring damage and grid-side faults cut generation and owners' export income. Comparing output with nearby systems can reveal faults early.
 - **Climate data gap:** satellite products are coarse (often 0.1°–1° grids, roughly 11–110 km), and ground weather stations are sparse in rural areas. Smallholders, who mostly farm under 2 hectares, need field-level data.
-- **An existing asset:** every panel's output depends mainly on sunlight. Because farmers are paid per unit exported, they have a reason to keep panels clean and working, which is expected to keep the signal reliable. Panels can therefore double as irradiance sensors.
 - **Unmeasured groundwater use:** most irrigation wells have no flow meter, so how much water is pumped goes largely unrecorded. Solar pumps already log the energy they use, which is a low-cost proxy for the water lifted.
 
 ### Why the approach works
 
-- **Repurposed, zero-to-low-cost hardware.** The solar pumps and panels farmers already own are the primary sensor, so coverage grows with every installation. Extra hardware is optional: low-cost reference sensors beside selected panels, powered by them, only where existing data falls short.
-- **Strong signal from real-world data.** Even from voluntary, everyday reports, generation tracked satellite irradiance closely (R² up to 0.76), and cloud cover was captured directionally. Pumping energy has been shown to track groundwater abstraction in Gujarat (Alam et al. 2023).
-- **Strength in numbers.** Taking the daily median across farmers' panels fitted irradiance better than any single panel (R² 0.76 vs 0.54–0.72), so the network gains from every farmer who joins.
-- **Farmer-led from the start.** The data comes from a practice farmers created themselves to look after their panels, so the network serves their own maintenance needs first.
-- **Simple and explainable.** Linear and exponential models that farmers, extension workers and researchers can understand and check.
-- **One data stream, several uses.** The energy figures farmers already see each day support maintenance, weather and groundwater estimates at once, without new metering.
-- **Comparable across systems.** Generation is normalised by installed capacity (kWh/kWp), so panels of different sizes can be compared, and the satellite reference can be swapped (NASA POWER or MODIS).
-- **Works anywhere.** Coefficients are fitted for each place against local reference data or NASA POWER, so the same tool can be used in a new state or country without reusing Gujarat's numbers.
+- **Strong signal from everyday data.** Even from voluntary reports, generation tracked satellite irradiance closely (R² up to 0.76), and cloud cover was captured directionally. Pumping energy has been shown to track groundwater abstraction in Gujarat (Alam et al. 2023).
+- **Strength in numbers.** The daily median across farmers' panels fitted irradiance better than any single panel (R² 0.76 vs 0.54–0.72), so the network gains from every farmer who joins.
+- **A reliable sensor.** Farmers are paid per unit exported, so they have a reason to keep panels clean and working.
+- **Farmer-led.** The data comes from a practice farmers created themselves to look after their panels, so the network serves their maintenance needs first.
+- **Explainable.** Linear and exponential models that farmers, extension workers and researchers can check.
 
 ### Results in the paper
 
@@ -356,19 +328,6 @@ src/analysis.py
 analysis.ipynb ──► figures and tables in results/
 ```
 
-The same models are packaged for reuse in `solarsense/`:
-
-```
-daily generation (kWh/kWp) ──► pool ──► calibrate locally ──► GHI, COT + 95% bands
-                                       (own reference data
-                                        or NASA POWER grid cell)
-
-daily pumping energy (kWh) ──► × conversion factor ──► groundwater abstraction (m³) + range
-                               (measured, or from head and pump efficiency)
-
-            Python library  ·  REST API (/calibrate, /estimate)
-```
-
 ```bash
 pip install -r requirements.txt
 jupyter notebook analysis.ipynb
@@ -388,11 +347,25 @@ Run all cells. The notebook writes to `results/`:
 
 `N_ITER` in the first cell sets the number of cross-validation splits (default 1,000; the paper used 10,000). To regenerate the synthetic files: `python scripts/make_synthetic_data.py` and `python scripts/make_synthetic_consumption.py`.
 
+#### Running the notebook on other data
+
+The API fetches satellite data itself; the notebook reads a file. Download daily `ALLSKY_SFC_SW_DWN` (GHI) and `CLOUD_OD` (cloud optical depth) for the location of interest from the NASA POWER API, as CSV without header, e.g.:
+
+```
+https://power.larc.nasa.gov/api/temporal/daily/point?parameters=ALLSKY_SFC_SW_DWN,CLOUD_OD&community=RE&latitude=<lat>&longitude=<lon>&start=YYYYMMDD&end=YYYYMMDD&format=CSV&header=false
+```
+
+Both `YEAR,MO,DY` and `YEAR,DOY` layouts work; values in MJ/m²/day are converted to kWh/m²/day automatically. Use a grid-level location, not a farm's exact position.
+
+The paper used the MODIS `MCD06COSP_D3_MODIS` daily product (NASA LAADS DAAC). A CSV with `date` and `Value` (daily mean cloud optical thickness) extracted from it can be used instead of NASA POWER `CLOUD_OD`.
+
+Then set `GEN_PATH` and `NASA_PATH` in the notebook's first cell. For a MODIS cloud file in the format above, replace `A.load_nasa_power_cloud(NASA_PATH)` with `A.load_cot(<path>)` in the loading cell.
+
 > The synthetic generation is calibrated only to summary statistics published in the paper, and synthetic pumping energy follows simple illustrative assumptions. Because generation is built from the same GHI it is tested against, the demo shows the *method* and is **not evidence**; see [data/README.md](data/README.md#how-the-synthetic-data-is-made).
 
 ### Method details
 
-- **Normalisation:** generation is divided by installed capacity (kWh/kWp, "specific yield") so panels of different sizes are comparable.
+- **Normalisation:** generation is divided by installed capacity (kWh/kWp, "specific yield") so panels of different sizes compare fairly.
 - **Cleaning:** zero generation is treated as missing; months with fewer than 10 reports are dropped; COT above 70 is excluded as unreliable.
 - **Pooling:** the daily median, mean and max across farmers reduce the effect of any single faulty or unreported panel.
 - **Models** (fitted with SciPy):
@@ -401,7 +374,7 @@ Run all cells. The notebook writes to `results/`:
 - **Validation:** Monte Carlo cross-validation randomly splits days 70:30, fits on training days and scores held-out days by R², RMSE and MAE, repeated N times.
 - **Spatial matching:** all panels are compared to the satellite grid cell that contains them. Satellite data is coarser than the panel network, so the fits test day-to-day tracking, not spatial detail.
 - **Uncertainty (API):** GHI and COT bands are ±1.96 × the residual standard deviation from calibration, an approximate 95% prediction band.
-- **Groundwater:** water pumped (m³) = pumping energy consumed (kWh) × conversion factor (m³/kWh). Physics-based CF = η · 3.6×10⁶ / (ρ · g · H), with ρ = 1000 kg/m³, g = 9.81 m/s², head H in metres and wire-to-water efficiency η. Alam et al. (2023) found energy-based estimates of moderate accuracy in Gujarat, closer in alluvial than in hard-rock aquifers; field-checked local factors are preferred over the physics estimate.
+- **Groundwater:** water (m³) = pumping energy (kWh) × conversion factor (m³/kWh); the physics factor (see [API reference](#api-reference)) uses ρ = 1000 kg/m³ and g = 9.81 m/s². Alam et al. (2023) found energy-based estimates of moderate accuracy in Gujarat, closer in alluvial than hard-rock aquifers, so field-checked local factors are preferred.
 
 ## Citation and licence
 
@@ -416,8 +389,8 @@ Run all cells. The notebook writes to `results/`:
 }
 ```
 
-If you use the groundwater estimates, please also cite Alam, Pavelic, Sikka et al. (2023), https://doi.org/10.1016/j.gsd.2023.101035.
+If you use the groundwater estimates, please also cite Alam, Pavelic, Sikka et al. (2023), above.
 
-Code is released under the MIT licence. GHI data is from NASA POWER (https://power.larc.nasa.gov).
+Code is released under the MIT licence. Satellite data is from [NASA POWER](https://power.larc.nasa.gov).
 
-The authors thank the farmers who shared their experiences and data. Questions and contributions are welcome through GitHub issues.
+The authors thank the farmers who shared their experiences and data.
