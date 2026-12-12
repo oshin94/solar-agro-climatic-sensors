@@ -80,7 +80,7 @@ def test_empirical_cf():
     table, info = estimate_abstraction(energy, cf=2.0, cf_low=1.5, cf_high=2.5)
     assert table["abstraction_m3"].tolist() == [20.0, 0.0, 10.0]
     assert table["abstraction_low_m3"].iloc[0] == 15.0
-    assert info["method"] == "empirical"
+    assert info["method"] == "measured" and info["range_assumed"] is False
 
 
 def test_physics_with_assumed_efficiency_flags_it():
@@ -291,3 +291,27 @@ def test_groundwater_reference_endpoint(client):
     body = r.json()
     assert body["groundwater"]["method"]["method"] == "published_reference"
     assert any("flow meter" in w for w in body["warnings"])
+    assert body["groundwater"]["area_total"]["systems"] == cons.system_id.nunique()
+
+
+def test_paper_physics_and_defaults():
+    from solarsense.groundwater import friction_loss_m
+    # eq. 3 of Alam et al.: CF = eta * 367 / H
+    assert conversion_factor(20, 0.23) == pytest.approx(0.23 * 367 / 20, rel=2e-3)
+    assert friction_loss_m(30, 0.075, 30) > 0
+    spec = PumpSpec(depth_to_water_m=10, pipe_length_m=30, pipe_diameter_m=0.075, flow_m3_per_h=30)
+    assert spec.head() > 10
+    assert spec.efficiencies() == (0.23, 0.15, 0.35, True)
+    with pytest.raises(ValueError):
+        PumpSpec(depth_to_water_m=10, pipe_length_m=30).head()
+
+
+def test_measured_cf_gets_twenty_percent_range():
+    energy = pd.Series([10.0], index=pd.date_range("2025-01-01", periods=1))
+    table, info = estimate_abstraction(energy, cf=5.0)
+    assert info["range_assumed"] and info["cf_range"] == [4.0, 6.0]
+
+
+def test_area_average_reference():
+    from solarsense import reference_cf
+    assert reference_cf("alluvial")[0] == 6.73 and reference_cf("hard_rock")[0] == 5.70

@@ -9,7 +9,7 @@ Send daily energy figures, choose what you want back, and get estimates with unc
 | `faults` | daily generation (kWh/kWp) from 3+ nearby systems (5+ recommended) | a status for every system and the periods where one underperforms its peers (dust, wiring, shading, grid trips, outages) |
 | `ghi` | daily generation (kWh/kWp), ideally from several systems, + a calibration | daily solar irradiance, kWh/m²/day, with a 95% band and a confidence label |
 | `cot` | same as `ghi` | daily cloud optical thickness, directional (cloudier vs clearer) |
-| `groundwater` | daily **pumping energy consumed** (kWh) + a conversion factor, aquifer and pump size, or pump details | water pumped, m³, with a low–high range |
+| `groundwater` | daily **pumping energy consumed** (kWh) + a measured factor, the aquifer type, or pump details | water pumped, m³, per system and for the whole area, with a low–high range |
 
 Calibration is automatic: give a location and the API fetches NASA POWER satellite data for that grid cell, so it works in any region without reusing another place's numbers.
 
@@ -30,9 +30,11 @@ Open <http://127.0.0.1:8000/docs> to try every endpoint in the browser, or send 
 curl -X POST http://127.0.0.1:8000/estimate -H "Content-Type: application/json" -d '{
   "outputs": ["groundwater"],
   "consumption": [{"date": "2024-06-22", "energy_kwh": 26.0, "system_id": "P1"}],
-  "groundwater": {"pump": {"depth_to_water_m": 40, "extra_head_m": 5, "efficiency": 0.4, "efficiency_low": 0.35, "efficiency_high": 0.45}}
+  "groundwater": {"reference": {"aquifer": "alluvial"}}
 }'
 ```
+
+This returns about 175 m³ (range 122–244 m³) for 26 kWh, using the average factor measured in alluvial Gujarat, plus a warning that per-pump values vary.
 
 `python examples/api_demo.py` runs a full request (faults, GHI, COT and groundwater) on a year of demo data. Run the tests with `pip install -e ".[dev]"` and `pytest`.
 
@@ -76,7 +78,7 @@ curl -X POST http://127.0.0.1:8000/estimate -H "Content-Type: application/json" 
   "generation": [{"date": "2024-06-22", "gen_kwh_per_kwp": 4.4, "system_id": "P1"}],
   "calibration": {"location": {"lat": 22.5, "lon": 72.5}},
   "consumption": [{"date": "2024-06-22", "energy_kwh": 26.0, "system_id": "P1"}],
-  "groundwater": {"pump": {"depth_to_water_m": 40, "extra_head_m": 5, "efficiency": 0.4, "efficiency_low": 0.35, "efficiency_high": 0.45}}
+  "groundwater": {"pump": {"depth_to_water_m": 10, "extra_head_m": 2, "efficiency": 0.23, "efficiency_low": 0.18, "efficiency_high": 0.28}}
 }
 ```
 
@@ -110,11 +112,30 @@ Both fault detection and the weather estimates work best when several nearby sys
 
 Calibration needs at least 10 overlapping days, and 25 or more are recommended. Each estimate is marked `in_calibration_range` so days outside the range seen in fitting can be treated with care.
 
-**Groundwater options**
+### Groundwater: choosing a conversion factor
 
-- **Measured conversion factor** `cf_m3_per_kwh` (best), with optional `cf_low`/`cf_high`, from a flow-meter check on the pump or a local survey.
-- **Published reference** `{"aquifer": "alluvial" | "hard_rock", "pump_hp": 7.5}`: the average factors Alam et al. (2023) report for Gujarat, falling with pump size (hard rock about 6.0 m³/kWh at 3 HP to 4.7 at 7.5 HP; alluvial 9.4 at 10 HP to 4.7 at 20 HP). A starting point for similar settings, with a wide range and a warning.
-- **Pump physics:** `CF = η · 3.6×10⁶ / (ρ · g · H)` from total head `H` (or depth to water plus extra head) and wire-to-water efficiency `η`. If `η` is not given, a wide assumed range (0.30–0.50) is used and the response says so.
+Water pumped (m³) = energy the pump consumed (kWh) × conversion factor (m³/kWh). The method and figures come from flow-meter tests on about 50 farmers' pumps in Anand (alluvial) and Botad (hard rock), Gujarat ([Alam et al. 2023](https://doi.org/10.1016/j.gsd.2023.101035)). Use the best option you have:
+
+| You have | Send in `groundwater` | Range returned | Best for |
+|---|---|---|---|
+| A factor measured on the pump (a short flow-meter test: m³ pumped ÷ kWh used) | `{"cf_m3_per_kwh": 6.5}` | ±20% unless you give `cf_low`/`cf_high` (a pump's factor stayed within ±20% over time for ~90% of pumps) | individual farmers |
+| Only the aquifer type | `{"reference": {"aquifer": "alluvial"}}` | spread of published averages | village or area totals (area averages matched observations: 6.72 vs 6.73 m³/kWh alluvial, 5.67 vs 5.70 hard rock) |
+| Aquifer type and pump size | `{"reference": {"aquifer": "hard_rock", "pump_hp": 5}}` | spread of published averages | rough per-pump estimates; factors vary widely between pumps of the same size |
+| Depth to water and pump efficiency | `{"pump": {...}}` (below) | from the efficiency range | where no measured factor exists |
+
+Published averages by pump size: hard rock 6.0 m³/kWh at 3 HP to 4.7 at 7.5 HP; alluvial 9.4 at 10 HP to 4.7 at 20 HP (values in between are interpolated). Without `pump_hp`, the observed area average is used: 6.73 (alluvial) or 5.70 (hard rock).
+
+**Pump physics** uses `CF = η × 367 / H` (equation 3 of the paper):
+
+| Field | Meaning |
+|---|---|
+| `depth_to_water_m` | depth to groundwater while pumping |
+| `extra_head_m` | lift above ground to the outlet |
+| `pipe_length_m`, `pipe_diameter_m`, `flow_m3_per_h` | optional, together: adds pipe friction (Hazen–Williams, C = 149 for iron) |
+| `total_head_m` | instead of the above, if you already know total head |
+| `efficiency` (or `efficiency_low`/`efficiency_high`) | overall wire-to-water efficiency. If missing, 0.23 (0.15–0.35) is assumed, after the 23% average measured in Gujarat, with a warning |
+
+Things to know: send only energy used by the electric pump; estimates are most dependable as seasonal totals and summed over many wells (`area_total`); re-measure factors if groundwater levels keep falling or a pump is replaced.
 
 ### Response
 
@@ -132,8 +153,11 @@ Shortened, from the demo data:
   "ghi": [{"date": "2024-06-22", "ghi": 4.77, "ghi_low": 3.38, "ghi_high": 6.15,
            "in_calibration_range": true, "n_systems": 5, "confidence": "high"}],
   "groundwater": {
-    "method": {"method": "physics", "head_m": 45.0, "cf_m3_per_kwh": 3.262, "cf_range": [2.854, 3.67]},
-    "totals": [{"system_id": "P1", "abstraction_m3": 14444.4, "abstraction_low_m3": 12638.8, "abstraction_high_m3": 16249.9}],
+    "method": {"method": "physics", "head_m": 12.0, "efficiency": 0.23, "cf_m3_per_kwh": 7.03, "cf_range": [5.5, 8.56]},
+    "area_total": {"systems": 5, "energy_kwh": 20748.8, "abstraction_m3": 145939.4,
+                   "abstraction_low_m3": 114213.5, "abstraction_high_m3": 177665.4},
+    "totals": [{"system_id": "P1", "energy_kwh": 4428.1, "abstraction_m3": 31145.7,
+                "abstraction_low_m3": 24374.9, "abstraction_high_m3": 37916.5}],
     "daily": ["..."]
   },
   "warnings": [],
@@ -143,7 +167,7 @@ Shortened, from the demo data:
 
 Every response has two plain-language lists:
 
-- **`warnings`**: anything that lowers trust in this result, such as too few systems, a single unpooled system, too few calibration days, days outside the calibration range, coefficients fitted with different pooling, an assumed pump efficiency or a published groundwater factor.
+- **`warnings`**: anything that lowers trust in this result, such as too few systems, a single unpooled system, too few calibration days, days outside the calibration range, coefficients fitted with different pooling, an assumed pump efficiency or a published average groundwater factor.
 - **`notes`**: how to read the results, such as what was pooled, what was left out and what each output means.
 
 Fault `status` is `ok`, `flagged` or `insufficient_data` (fewer than `fault_min_reports` reports), so an empty `flags` list always means "checked and fine", never "not checked". Missing or inconsistent inputs return HTTP 422 with a message saying what is needed.
@@ -170,11 +194,12 @@ ref = fetch_power(22.5, 72.5, "2024-06-22", "2025-06-18")
 cal = calibrate(pooled["gen"], ref, pooling="median", n_systems=pooled["n_systems"])
 ghi = estimate_ghi(pooled["gen"], cal)
 
-# energy_kwh: daily pumping energy (pandas Series indexed by date)
-water, info = estimate_abstraction(energy_kwh, pump=PumpSpec(depth_to_water_m=40, efficiency=0.4))
-water, info = estimate_abstraction(energy_kwh, cf=2.0, cf_low=1.6, cf_high=2.4)   # measured factor
-cf, lo, hi, _ = reference_cf("hard_rock", pump_hp=5)                               # published reference
+# energy_kwh: daily energy the pump consumed (pandas Series indexed by date)
+water, info = estimate_abstraction(energy_kwh, cf=6.5)                    # measured factor, ±20%
+cf, lo, hi, _ = reference_cf("alluvial")                                  # published area average
 water, info = estimate_abstraction(energy_kwh, cf=cf, cf_low=lo, cf_high=hi)
+pump = PumpSpec(depth_to_water_m=10, extra_head_m=2, efficiency=0.23)    # pump physics
+water, info = estimate_abstraction(energy_kwh, pump=pump)
 ```
 
 ## Bring your own data
@@ -186,7 +211,7 @@ Any source works if it can produce daily energy per system: inverter or monitori
 | Generation | one row per system per day: `date`, `system_id`, `gen` (kWh/kWp) | `data/sample_generation.csv` (wide: one column per system) |
 | Pumping energy | one row per system per day: `date`, `system_id`, `energy_kwh` consumed | `data/sample_consumption.csv` |
 
-Convert a wide table to rows with `df.melt(id_vars="date", var_name="system_id", value_name="gen")`. For groundwater, also have a measured conversion factor for the pump and aquifer, or its depth to water, extra head and efficiency.
+Convert a wide table to rows with `df.melt(id_vars="date", var_name="system_id", value_name="gen")`. For groundwater, also have a factor measured on the pump, the aquifer type, or its depth to water and efficiency (see [choosing a conversion factor](#groundwater-choosing-a-conversion-factor)).
 
 ### From chat reports
 
@@ -228,7 +253,7 @@ Anyone deploying these tools should do the same: pseudonymise at intake, never c
 2. **Local-language farmer notes.** Turn farmers' voice and text notes (for example in Gujarati) into structured fault reports, alongside the numbers.
 3. **More data sources.** Adapters for inverter and monitoring-portal exports, meter readings and simple form or SMS submissions, feeding one common daily schema.
 4. **Tuned fault detection.** Calibrate flag thresholds against field-verified faults, and add diagnosis of likely causes (soiling, partial shading, grid trips, wiring) from the shape and duration of each drop.
-5. **Field-checked groundwater factors.** Compare energy-based estimates with flow-meter readings on sample pumps to build local conversion factors by aquifer type and pump.
+5. **Field-checked groundwater factors.** Short flow-meter tests on a sample of pumps (about one in five per village gave ±20% accuracy in prior work) to build local factors by aquifer, pump size and type, and a regression on pump and well characteristics as in Alam et al. (2023).
 6. **Optional zero-to-low-cost hardware.** Where existing data falls short, an open design for an irradiance and temperature node that sits beside a panel and runs off it, for ground validation at finer scale than a satellite grid cell.
 7. **Richer models and maps.** Panel temperature, humidity and wind as inputs; corrections for tilt and orientation; interpolation across many systems into local irradiance and cloud maps.
 8. **Owner view.** A privacy-preserving view where each owner sees their own system against an anonymised view of their peers.
@@ -401,7 +426,7 @@ Then set `GEN_PATH` and `NASA_PATH` in the notebook's first cell. For a MODIS cl
 - **Validation:** Monte Carlo cross-validation randomly splits days 70:30, fits on training days and scores held-out days by R², RMSE and MAE, repeated N times.
 - **Spatial matching:** all panels are compared to the satellite grid cell that contains them. Satellite data is coarser than the panel network, so the fits test day-to-day tracking, not spatial detail.
 - **Uncertainty (API):** GHI and COT bands are ±1.96 × the residual standard deviation from calibration, an approximate 95% prediction band.
-- **Groundwater:** water (m³) = pumping energy (kWh) × conversion factor (m³/kWh); the published and physics factors (see [API reference](#api-reference)) uses ρ = 1000 kg/m³ and g = 9.81 m/s². Alam et al. (2023) found the factor depends on pump horsepower, well characteristics, groundwater level and pump age, with modelled abstraction matching observations at R² ≈ 0.92 (alluvial) and ≈ 0.69 (hard rock). Field-checked local factors are therefore preferred, and estimates are most dependable summed over seasons and many wells.
+- **Groundwater:** V = CF × E, with CF = η × 367 / H and head H = vertical rise + Hazen–Williams friction (Alam et al. 2023, equations 1–7). In their study, the factor depended mainly on pump horsepower, pump depth and filter length in alluvial Anand (regression R² ≈ 0.75), and on groundwater level and pump type in hard-rock Botad (R² ≈ 0.49); modelled abstraction matched flow-meter readings at R² ≈ 0.92 and ≈ 0.69. Overall pump efficiency averaged 23%. Errors were under about 10% of annual irrigation needs for most farmers in Botad and about 12% on average in Anand, so the approach suits seasonal comparisons. Their regression coefficients are not built in, because they are specific to the two study areas.
 
 ## Citation and licence
 

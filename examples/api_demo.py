@@ -33,8 +33,10 @@ request = {
     "calibration": {"reference": reference},
     # or, to fetch NASA POWER for a grid cell instead: {"location": {"lat": 22.5, "lon": 72.5}}
     "consumption": cons.to_dict("records"),
-    "groundwater": {"pump": {"depth_to_water_m": 40, "extra_head_m": 5, "efficiency": 0.4}},
-    # or, with a measured conversion factor: {"cf_m3_per_kwh": 2.0, "cf_low": 1.6, "cf_high": 2.4}
+    "groundwater": {"pump": {"depth_to_water_m": 10, "extra_head_m": 2, "efficiency": 0.23,
+                             "efficiency_low": 0.18, "efficiency_high": 0.28}},
+    # or a factor measured on the pump: {"cf_m3_per_kwh": 6.5}
+    # or a published reference: {"reference": {"aquifer": "alluvial", "pump_hp": 15}}
 }
 
 r = httpx.post(f"{URL}/estimate", json=request, timeout=120)

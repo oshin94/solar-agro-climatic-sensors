@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
 from .faults import MIN_SYSTEMS, RECOMMENDED_SYSTEMS, check_faults, flagged_mask
-from .groundwater import REFERENCE_FIT_R2, PumpSpec, estimate_abstraction, reference_cf
+from .groundwater import PumpSpec, estimate_abstraction, reference_cf
 from .nasa import fetch_power
 from .sensing import (POOLING, RECOMMENDED_DAYS, Calibration, calibrate, estimate_cot, estimate_ghi,
                       pool_with_counts)
@@ -83,15 +83,18 @@ class CalibrationInput(BaseModel):
 class PumpInput(BaseModel):
     total_head_m: float | None = Field(None, gt=0)
     depth_to_water_m: float | None = Field(None, gt=0)
-    extra_head_m: float = Field(0.0, ge=0)
-    efficiency: float | None = Field(None, gt=0, le=1)
+    extra_head_m: float = Field(0.0, ge=0, description="Lift above ground to the outlet, metres.")
+    pipe_length_m: float | None = Field(None, gt=0, description="With diameter and flow, adds friction loss.")
+    pipe_diameter_m: float | None = Field(None, gt=0)
+    flow_m3_per_h: float | None = Field(None, gt=0)
+    efficiency: float | None = Field(None, gt=0, le=1, description="Overall wire-to-water efficiency.")
     efficiency_low: float | None = Field(None, gt=0, le=1)
     efficiency_high: float | None = Field(None, gt=0, le=1)
 
 
 class ReferenceCFInput(BaseModel):
     aquifer: Literal["alluvial", "hard_rock"]
-    pump_hp: float = Field(gt=0, description="Pump rating in horsepower.")
+    pump_hp: float | None = Field(None, gt=0, description="Pump rating in horsepower. Leave out for an area-average factor.")
 
 
 class GroundwaterInput(BaseModel):
@@ -293,52 +296,63 @@ def estimate(req: EstimateRequest):
 
     if "groundwater" in req.outputs:
         gw = req.groundwater
-        pump = PumpSpec(**gw.pump.model_dump()) if gw.pump else None
         cf, cf_low, cf_high = gw.cf_m3_per_kwh, gw.cf_low, gw.cf_high
-        if gw.reference is not None:
-            try:
-                cf, cf_low, cf_high, outside = reference_cf(gw.reference.aquifer, gw.reference.pump_hp)
-            except ValueError as e:
-                raise HTTPException(422, f"groundwater: {e}") from e
-            if outside:
-                warn(f"groundwater: {gw.reference.pump_hp:g} HP is outside the pump sizes in the published "
-                     f"reference for {gw.reference.aquifer}; the nearest value was used.")
-        cons = pd.DataFrame([r.model_dump() for r in req.consumption])
-        cons["date"] = pd.to_datetime(cons["date"])
-        daily, totals, info = [], [], None
         try:
+            pump = PumpSpec(**gw.pump.model_dump()) if gw.pump else None
+            if gw.reference is not None:
+                cf, cf_low, cf_high, outside = reference_cf(gw.reference.aquifer, gw.reference.pump_hp)
+                if outside:
+                    warn(f"groundwater: {gw.reference.pump_hp:g} HP is outside the pump sizes in the published "
+                         f"reference for {gw.reference.aquifer}; the nearest value was used.")
+            cons = pd.DataFrame([r.model_dump() for r in req.consumption])
+            cons["date"] = pd.to_datetime(cons["date"])
+            daily, totals, info = [], [], None
             for sid, g in cons.groupby("system_id"):
                 energy = g.groupby("date")["energy_kwh"].sum()
                 table, info = estimate_abstraction(energy, cf=cf, cf_low=cf_low, cf_high=cf_high, pump=pump)
                 table.insert(0, "system_id", sid)
                 daily.append(table)
-                totals.append({"system_id": sid,
+                totals.append({"system_id": sid, "energy_kwh": round(float(table["energy_kwh"].sum()), 2),
                                "abstraction_m3": round(float(table["abstraction_m3"].sum()), 2),
                                "abstraction_low_m3": round(float(table["abstraction_low_m3"].sum()), 2),
                                "abstraction_high_m3": round(float(table["abstraction_high_m3"].sum()), 2)})
         except ValueError as e:
             raise HTTPException(422, f"groundwater: {e}") from e
+        all_daily = pd.concat(daily)
+        if gw.reference is not None:
+            info.update(method="published_reference", aquifer=gw.reference.aquifer, pump_hp=gw.reference.pump_hp,
+                        range_assumed=False,
+                        source="Alam et al. 2023, doi:10.1016/j.gsd.2023.101035 (Anand and Botad, Gujarat)")
         resp["groundwater"] = {
             "method": {k: ([round(x, 4) for x in v] if isinstance(v, list)
                            else round(v, 4) if isinstance(v, float) else v) for k, v in info.items()},
+            "area_total": {"systems": len(totals), "energy_kwh": round(float(all_daily["energy_kwh"].sum()), 2),
+                           "abstraction_m3": round(float(all_daily["abstraction_m3"].sum()), 2),
+                           "abstraction_low_m3": round(float(all_daily["abstraction_low_m3"].sum()), 2),
+                           "abstraction_high_m3": round(float(all_daily["abstraction_high_m3"].sum()), 2)},
             "totals": totals,
-            "daily": _records(pd.concat(daily)),
+            "daily": _records(all_daily),
         }
         if gw.reference is not None:
-            info["method"] = "published_reference"
-            info["source"] = "Alam et al. 2023, doi:10.1016/j.gsd.2023.101035 (Gujarat)"
-            resp["groundwater"]["method"].update(method="published_reference", source=info["source"],
-                                                 aquifer=gw.reference.aquifer, pump_hp=gw.reference.pump_hp)
-            warn("groundwater: using published average factors from two Gujarat sites "
-                 f"(model fit R² {REFERENCE_FIT_R2[gw.reference.aquifer]} for {gw.reference.aquifer}); "
-                 "the range spans the published averages for that aquifer. Check against a flow meter "
-                 "on a few pumps before relying on it elsewhere.")
-        elif gw.pump is not None:
-            note("groundwater: physics-based factor; a measured factor from a flow-meter check is more reliable.")
-        if info.get("efficiency_assumed"):
-            warn("groundwater: pump efficiency was not given, so a wide assumed range "
-                 "(0.30-0.50) was used. Supply a measured value for a tighter estimate.")
-        note("groundwater: needs pumping energy consumed, not generation. Energy-based estimates have moderate "
-             "accuracy (better in alluvial than hard-rock aquifers) and are most dependable summed over "
-             "seasons and many wells.")
+            if gw.reference.pump_hp is None:
+                warn(f"groundwater: using the observed area-average factor for {gw.reference.aquifer} aquifers in "
+                     "Gujarat (Alam et al. 2023). It suits village or area totals; individual pumps vary widely.")
+            else:
+                warn(f"groundwater: using the published average factor for {gw.reference.pump_hp:g} HP pumps in "
+                     f"{gw.reference.aquifer} aquifers in Gujarat (Alam et al. 2023). Factors vary widely between "
+                     "pumps of the same size, so per-pump estimates can be far off; area totals are more reliable. "
+                     "Measure the factor on a few pumps with a flow meter where possible.")
+        elif gw.cf_m3_per_kwh is not None:
+            if info.get("range_assumed"):
+                note("groundwater: no range was given for the measured factor, so ±20% was applied, the "
+                     "variation the source study found for a single pump over time.")
+            note("groundwater: re-measure the factor if groundwater levels keep falling or the pump is changed.")
+        else:
+            note("groundwater: physics-based factor (efficiency x 367 / head). A factor measured on the pump with a "
+                 "flow meter is more reliable.")
+            if info.get("efficiency_assumed"):
+                warn("groundwater: pump efficiency was not given, so 0.23 (range 0.15-0.35) was assumed, after the "
+                     "23% average measured in Gujarat. Supply a measured value for a tighter estimate.")
+        note("groundwater: energy must be what the electric pump consumed, not generation or other uses. "
+             "Estimates are most dependable as seasonal totals and summed over many wells (area_total).")
     return resp
