@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
 from .faults import MIN_SYSTEMS, RECOMMENDED_SYSTEMS, check_faults, flagged_mask
-from .groundwater import PumpSpec, estimate_abstraction, reference_cf
+from .groundwater import PumpSpec, estimate_abstraction, generic_cf, reference_cf
 from .nasa import fetch_power
 from .sensing import (POOLING, RECOMMENDED_DAYS, Calibration, calibrate, estimate_cot, estimate_ghi,
                       pool_with_counts)
@@ -98,7 +98,8 @@ class ReferenceCFInput(BaseModel):
 
 
 class GroundwaterInput(BaseModel):
-    """Exactly one of: a measured conversion factor (best), a published reference, or a pump spec."""
+    """At most one of: a measured conversion factor (best), a published reference, or a pump spec.
+    Leave all out (or omit ``groundwater``) when only energy is known."""
 
     cf_m3_per_kwh: float | None = Field(None, gt=0)
     cf_low: float | None = Field(None, gt=0)
@@ -108,8 +109,8 @@ class GroundwaterInput(BaseModel):
 
     @model_validator(mode="after")
     def one_method(self):
-        if sum(x is not None for x in (self.cf_m3_per_kwh, self.reference, self.pump)) != 1:
-            raise ValueError("Give exactly one of cf_m3_per_kwh, reference or pump.")
+        if sum(x is not None for x in (self.cf_m3_per_kwh, self.reference, self.pump)) > 1:
+            raise ValueError("Give at most one of cf_m3_per_kwh, reference or pump.")
         return self
 
 
@@ -139,8 +140,6 @@ class EstimateRequest(BaseModel):
         if "groundwater" in self.outputs:
             if not self.consumption:
                 raise ValueError("groundwater needs consumption records (pumping energy).")
-            if self.groundwater is None:
-                raise ValueError("groundwater needs cf_m3_per_kwh or a pump spec.")
         return self
 
 
@@ -295,8 +294,11 @@ def estimate(req: EstimateRequest):
             note("Calibrated against NASA POWER satellite data for the grid cell.")
 
     if "groundwater" in req.outputs:
-        gw = req.groundwater
+        gw = req.groundwater or GroundwaterInput()
+        energy_only = gw.cf_m3_per_kwh is None and gw.reference is None and gw.pump is None
         cf, cf_low, cf_high = gw.cf_m3_per_kwh, gw.cf_low, gw.cf_high
+        if energy_only:
+            cf, cf_low, cf_high = generic_cf()
         try:
             pump = PumpSpec(**gw.pump.model_dump()) if gw.pump else None
             if gw.reference is not None:
@@ -319,6 +321,9 @@ def estimate(req: EstimateRequest):
         except ValueError as e:
             raise HTTPException(422, f"groundwater: {e}") from e
         all_daily = pd.concat(daily)
+        if energy_only:
+            info.update(method="energy_only", range_assumed=False,
+                        source="range of published averages, Alam et al. 2023 (Gujarat)")
         if gw.reference is not None:
             info.update(method="published_reference", aquifer=gw.reference.aquifer, pump_hp=gw.reference.pump_hp,
                         range_assumed=False,
@@ -333,6 +338,12 @@ def estimate(req: EstimateRequest):
             "totals": totals,
             "daily": _records(all_daily),
         }
+        if energy_only:
+            warn("groundwater: only energy was given, so a generic conversion factor of "
+                 f"{cf:g} m3/kWh (range {cf_low:g}-{cf_high:g}) was used. Absolute volumes are uncertain by up "
+                 "to about a factor of two; adding the aquifer type, a measured factor or pump details narrows this.")
+            note("groundwater: with energy only, changes over time for the same pump (season to season, year to "
+                 "year) are more reliable than absolute volumes, because a pump's own factor stays within about ±20%.")
         if gw.reference is not None:
             if gw.reference.pump_hp is None:
                 warn(f"groundwater: using the observed area-average factor for {gw.reference.aquifer} aquifers in "

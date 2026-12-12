@@ -10,6 +10,7 @@ from .sensing import (Calibration, calibrate, estimate_cot, estimate_ghi, pool_g
                       pool_with_counts)
 from .groundwater import (
     PumpSpec,
+    generic_cf,
     reference_cf,
     abstraction_from_cf,
     abstraction_from_pump,
@@ -28,6 +29,7 @@ __all__ = [
     "estimate_cot",
     "pool_generation",
     "PumpSpec",
+    "generic_cf",
     "reference_cf",
     "conversion_factor",
     "abstraction_from_cf",

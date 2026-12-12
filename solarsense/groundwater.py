@@ -52,6 +52,10 @@ REFERENCE_CF = {
 AREA_CF = {"hard_rock": 5.70, "alluvial": 6.73}
 REFERENCE_FIT_R2 = {"alluvial": 0.92, "hard_rock": 0.69}  # modelled vs observed abstraction
 
+# Used when nothing but energy is known: the mean of the two observed area
+# averages, with a range spanning every published average (4.7-9.4 m3/kWh).
+GENERIC_CF = (round((AREA_CF["alluvial"] + AREA_CF["hard_rock"]) / 2, 2), 4.7, 9.4)
+
 HAZEN_WILLIAMS_C = 149.0  # value used in the paper for iron pipe
 
 
@@ -74,6 +78,16 @@ def reference_cf(aquifer: str, pump_hp: float | None = None) -> tuple[float, flo
     outside = not h1 <= pump_hp <= h2
     hp = min(max(pump_hp, h1), h2)
     return c1 + (c2 - c1) * (hp - h1) / (h2 - h1), lo, hi, outside
+
+
+def generic_cf() -> tuple[float, float, float]:
+    """(cf, cf_low, cf_high) when only pump energy is known.
+
+    Absolute volumes are uncertain (roughly a factor of two). Comparisons of
+    the same pump over time are more reliable, because a pump's own factor
+    stays within about +/-20%.
+    """
+    return GENERIC_CF
 
 
 def friction_loss_m(pipe_length_m: float, pipe_diameter_m: float, flow_m3_per_h: float,

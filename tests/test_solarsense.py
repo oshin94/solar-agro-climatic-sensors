@@ -173,7 +173,7 @@ def test_estimate_groundwater(client):
 
 def test_missing_inputs_give_clear_errors(client):
     r = client.post("/estimate", json={"outputs": ["groundwater"]})
-    assert r.status_code == 422
+    assert r.status_code == 422   # no consumption records
     r = client.post("/estimate", json={"outputs": ["ghi"], "generation": [
         {"date": "2025-01-01", "gen_kwh_per_kwp": 4.0}]})
     assert r.status_code == 422
@@ -315,3 +315,16 @@ def test_measured_cf_gets_twenty_percent_range():
 def test_area_average_reference():
     from solarsense import reference_cf
     assert reference_cf("alluvial")[0] == 6.73 and reference_cf("hard_rock")[0] == 5.70
+
+
+def test_groundwater_with_energy_only(client):
+    cons = pd.read_csv(DATA / "sample_consumption.csv").head(30)
+    r = client.post("/estimate", json={"outputs": ["groundwater"], "consumption": cons.to_dict("records")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["groundwater"]["method"]["method"] == "energy_only"
+    assert body["groundwater"]["method"]["cf_range"] == [4.7, 9.4]
+    assert any("only energy" in w for w in body["warnings"])
+    r = client.post("/estimate", json={"outputs": ["groundwater"], "consumption": cons.to_dict("records"),
+                                       "groundwater": {"cf_m3_per_kwh": 5, "pump": {"total_head_m": 10}}})
+    assert r.status_code == 422
