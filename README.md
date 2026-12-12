@@ -24,7 +24,7 @@ pip install -e ".[api]"
 uvicorn solarsense.api:app --reload
 ```
 
-Open <http://127.0.0.1:8000/docs> to try every endpoint in the browser, or send a request:
+Once the server is running, open the interactive API docs at <http://127.0.0.1:8000/docs> (on your own computer) to try every endpoint in the browser, or send a request:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/estimate -H "Content-Type: application/json" -d '{
@@ -46,7 +46,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/estimate -ContentType 
 
 </details>
 
-With the server running, `python examples/api_demo.py` in a second terminal runs all four outputs on a year of demo data (real NASA POWER satellite data, **synthetic** farmer data; see [data/README.md](data/README.md)). Tests: `pip install -e ".[dev]"` then `pytest`.
+With the server running, `python examples/api_demo.py` in a second terminal runs all five outputs on a year of demo data (real NASA POWER satellite data, **synthetic** farmer data; see [data/README.md](data/README.md)). Tests: `pip install -e ".[dev]"` then `pytest`.
 
 ### Use as a Python library
 
