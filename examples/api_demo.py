@@ -28,7 +28,7 @@ reference = [{"date": f"{y}-{m:02d}-{d:02d}", "ghi": g, "cot": c}
 cons = pd.read_csv(ROOT / "data" / "sample_consumption.csv")
 
 request = {
-    "outputs": ["faults", "ghi", "cot", "groundwater"],
+    "outputs": ["faults", "peers", "ghi", "cot", "groundwater"],
     "generation": gen.to_dict("records"),
     "calibration": {"reference": reference},
     # or, to fetch NASA POWER for a grid cell instead: {"location": {"lat": 22.5, "lon": 72.5}}
@@ -43,8 +43,11 @@ r = httpx.post(f"{URL}/estimate", json=request, timeout=120)
 r.raise_for_status()
 body = r.json()
 
-print("Fault flags:", body["faults"]["flags"])
+print("Anomalies:", [f for f in body["faults"]["flags"] if f["rule"] != "single_day"])
+print("Single-day alerts:", sum(f["rule"] == "single_day" for f in body["faults"]["flags"]))
 print("Systems:", body["faults"]["systems"])
+print("P4 vs neighbours on 12 Jan 2025:",
+      next(p for p in body["peers"] if p["system_id"] == "P4" and p["date"] == "2025-01-12"))
 print("Warnings:", *body["warnings"], sep="\n  ")
 print("Calibration:", json.dumps({k: body["calibration"][k] for k in ("ghi_r2", "ghi_r2_cv", "cot_r2", "cot_r2_cv", "n_days")}))
 print("First GHI estimate:", body["ghi"][0])

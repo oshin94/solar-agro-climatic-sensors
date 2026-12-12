@@ -494,3 +494,35 @@ def test_days_are_calendar_days_with_gaps():
 def test_area_wide_drop_is_not_a_local_fault():
     from solarsense import check_faults
     assert check_faults(_noisy(lambda i, k: 0.3 if 40 <= k < 52 else 1))[0].empty
+
+
+# ---------- peer comparison ----------
+
+def test_peer_comparison_rows_match_anomalies(demo):
+    from solarsense import check_faults, peer_comparison
+    long, _ = demo
+    flags, systems, _ = check_faults(long)
+    p = peer_comparison(long, flags, systems)
+    assert len(p) == len(long)
+    row = p[(p["system_id"] == "P4") & (p["date"] == "2025-01-12")].iloc[0]
+    assert row["anomaly"] == "both" and row["share"] < 0.6 and row["usual_share"] == 1.059
+    healthy = p[(p["system_id"] == "P1") & p["anomaly"].isna()]
+    assert healthy["share"].median() == pytest.approx(1.143, abs=0.01)
+
+
+def test_peer_share_is_gen_over_neighbours_median():
+    from solarsense import peer_comparison
+    df = pd.DataFrame({"date": ["2025-01-01"] * 4, "system_id": ["A", "B", "C", "D"], "gen": [2.0, 4.0, 5.0, 6.0]})
+    p = peer_comparison(df).set_index("system_id")
+    assert p.loc["A", "neighbours_median"] == 5.0 and p.loc["A", "share"] == pytest.approx(0.4)
+
+
+def test_api_peers_output(client, demo):
+    long, _ = demo
+    r = client.post("/estimate", json={"outputs": ["peers"], "generation": _gen_records(long)})
+    assert r.status_code == 200
+    body = r.json()
+    assert "faults" not in body and len(body["peers"]) == len(long)
+    row = next(x for x in body["peers"] if x["system_id"] == "P4" and x["date"] == "2025-01-12")
+    assert row["anomaly"] == "both" and "gen_kwh_per_kwp" in row and "gen" not in row
+    assert client.post("/estimate", json={"outputs": ["peers"]}).status_code == 422

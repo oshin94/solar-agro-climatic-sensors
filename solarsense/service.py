@@ -17,14 +17,14 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from .faults import ADAPTIVE_K, DAILY_K, MIN_DAILY_LOSS, MIN_SYSTEMS, RECOMMENDED_SYSTEMS, check_faults, flagged_mask
+from .faults import ADAPTIVE_K, DAILY_K, MIN_DAILY_LOSS, MIN_SYSTEMS, RECOMMENDED_SYSTEMS, check_faults, flagged_mask, peer_comparison
 from .groundwater import PumpSpec, estimate_abstraction, generic_cf, reference_cf
 from .nasa import fetch_power
 from .sensing import RECOMMENDED_DAYS, Calibration, calibrate, estimate_cot, estimate_ghi, pool_with_counts
 
 log = logging.getLogger("solarsense")
 
-OUTPUTS = ("faults", "ghi", "cot", "groundwater")
+OUTPUTS = ("faults", "peers", "ghi", "cot", "groundwater")
 MAX_REFERENCE_DAYS = 3660   # at most ~10 years of NASA POWER data per calibration
 
 
@@ -149,7 +149,16 @@ def _faults(gen, threshold, min_days, min_reports, adaptive_k, daily_k, daily_mi
              "scaled MAD of its daily share) or zero while peers generate. Check that day; local cloud can "
              "also cause it. Status 'alert' means single days only.")
     result = {"summary": summary, "systems": _records_plain(systems), "flags": _records_plain(out)}
-    return result, flags
+    return result, flags, systems
+
+
+def _peers(gen, flags, systems, note):
+    out = peer_comparison(gen, flags, systems)
+    out["date"] = out["date"].dt.strftime("%Y-%m-%d")
+    note("peers: share = the system's kWh/kWp / median of the other systems that day (1.0 = same as "
+         "neighbours; null when too few neighbours reported or they generated very little); usual_share is "
+         "its typical share; anomaly names the rule of any flag covering that day.")
+    return _records_plain(out)
 
 
 def _records_plain(df: pd.DataFrame) -> list[dict]:
@@ -297,27 +306,30 @@ def estimate(outputs: Iterable[str], generation: pd.DataFrame | None = None,
     wants_sensing = bool({"ghi", "cot"} & set(outputs))
 
     gen = None
-    if "faults" in outputs or wants_sensing:
+    wants_peers = "peers" in outputs
+    if "faults" in outputs or wants_peers or wants_sensing:
         if generation is None or len(generation) == 0:
-            raise ValueError("faults, ghi and cot need generation records.")
+            raise ValueError("faults, peers, ghi and cot need generation records.")
         gen = _prepare(generation, "gen", "generation")
     n_sys = gen["system_id"].nunique() if gen is not None else 0
 
     flags = None
-    if "faults" in outputs or (wants_sensing and exclude_faulty and n_sys >= MIN_SYSTEMS):
+    if "faults" in outputs or wants_peers or (wants_sensing and exclude_faulty and n_sys >= MIN_SYSTEMS):
         shown = "faults" in outputs
         quiet = lambda _msg: None  # noqa: E731 - faults run only to clean the pool
-        result, flags = _faults(gen, fault_threshold, fault_min_days, fault_min_reports, fault_adaptive_k, fault_daily_k, fault_daily_min_loss,
+        result, flags, systems = _faults(gen, fault_threshold, fault_min_days, fault_min_reports, fault_adaptive_k, fault_daily_k, fault_daily_min_loss,
                                 warn if shown else quiet, note if shown else quiet)
         if shown:
             resp["faults"] = result
+        if wants_peers:
+            resp["peers"] = _peers(gen, flags, systems, note)
 
     if wants_sensing:
         _sensing(gen, outputs, pooling, flags, exclude_faulty, (reference, location, coefficients), warn, note, resp)
 
     if "groundwater" in outputs:
         if consumption is None or len(consumption) == 0:
-            raise ValueError("groundwater needs consumption records (pumping energy).")
+            raise ValueError("groundwater needs consumption records (energy consumption).")
         cons = _prepare(consumption, "energy_kwh", "consumption")
         resp["groundwater"] = _groundwater(cons, cf, cf_low, cf_high, aquifer, pump_hp, pump, warn, note)
     return resp

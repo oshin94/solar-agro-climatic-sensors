@@ -66,6 +66,19 @@ def _wide(records: pd.DataFrame) -> pd.DataFrame:
     return df.pivot_table(index="date", columns="system_id", values="gen", aggfunc="mean").sort_index()
 
 
+def _peer_medians(wide: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(neighbours' median, share) per date and system; NaN where a day cannot be judged."""
+    positive = wide.where(wide > 0)
+    med, share = pd.DataFrame(index=wide.index), pd.DataFrame(index=wide.index)
+    for s in wide.columns:
+        others = positive.drop(columns=s)
+        peer = others.median(axis=1)
+        usable = (others.notna().sum(axis=1) >= MIN_PEERS) & (peer >= MIN_PEER_GEN)
+        med[s] = peer.where(usable)
+        share[s] = (wide[s] / peer).where(usable)
+    return med, share
+
+
 def peer_ratios(records: pd.DataFrame) -> pd.DataFrame:
     """Wide table: date index, one column per system, output as a share of the neighbours' median.
 
@@ -75,14 +88,34 @@ def peer_ratios(records: pd.DataFrame) -> pd.DataFrame:
     wide = _wide(records)
     if wide.shape[1] < MIN_SYSTEMS:
         raise ValueError(f"Peer comparison needs at least {MIN_SYSTEMS} systems; got {wide.shape[1]}.")
-    positive = wide.where(wide > 0)
-    out = pd.DataFrame(index=wide.index)
-    for s in wide.columns:
-        others = positive.drop(columns=s)
-        peer = others.median(axis=1)
-        usable = (others.notna().sum(axis=1) >= MIN_PEERS) & (peer >= MIN_PEER_GEN)
-        out[s] = (wide[s] / peer).where(usable)
-    return out
+    return _peer_medians(wide)[1]
+
+
+def peer_comparison(records: pd.DataFrame, flags: pd.DataFrame | None = None,
+                    systems: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Each system against its neighbours, day by day: what a farmer-facing app would chart.
+
+    Columns: date, system_id, gen, neighbours_median, share (gen / neighbours' median; NaN when
+    the day cannot be judged), usual_share (the system's typical share) and anomaly (the rule of
+    any flag covering that day, else None). Pass ``flags``/``systems`` from :func:`check_faults`.
+    """
+    wide = _wide(records)
+    if wide.shape[1] < MIN_SYSTEMS:
+        raise ValueError(f"Peer comparison needs at least {MIN_SYSTEMS} systems; got {wide.shape[1]}.")
+    med, share = _peer_medians(wide)
+    def long(df, name):
+        d = df.rename_axis(index="date", columns=None).reset_index()
+        return d.melt(id_vars="date", var_name="system_id", value_name=name).set_index(["date", "system_id"])
+    out = pd.concat([long(wide, "gen"), long(med, "neighbours_median"), long(share, "share")], axis=1)
+    out = out[out["gen"].notna()].reset_index()
+    usual = {} if systems is None else systems.set_index("system_id")["typical_ratio"].to_dict()
+    out["usual_share"] = out["system_id"].map(usual)
+    out["anomaly"] = None
+    if flags is not None:
+        for f in flags.itertuples():
+            hit = (out["system_id"] == f.system_id) & (out["date"] >= f.start) & (out["date"] <= f.end)
+            out.loc[hit, "anomaly"] = f.rule
+    return out.sort_values(["system_id", "date"], ignore_index=True)
 
 
 def smooth_share(share: pd.Series, window: int = 7) -> pd.Series:

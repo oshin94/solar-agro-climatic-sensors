@@ -36,7 +36,7 @@ app = FastAPI(
     ),
 )
 
-Output = Literal["faults", "ghi", "cot", "groundwater"]
+Output = Literal["faults", "peers", "ghi", "cot", "groundwater"]
 Pooling = Literal["median", "mean", "max"]
 ID_HELP = ("Pseudonymous label such as P1; never a name or phone number. "
            "Required on every record when more than one system is sent.")
@@ -154,8 +154,8 @@ class EstimateRequest(BaseModel):
 
     @model_validator(mode="after")
     def inputs_for_outputs(self):
-        if "faults" in self.outputs and not self.generation:
-            raise ValueError("faults need generation records from at least 3 systems.")
+        if {"faults", "peers"} & set(self.outputs) and not self.generation:
+            raise ValueError("faults and peers need generation records from at least 3 systems.")
         if {"ghi", "cot"} & set(self.outputs):
             if not self.generation:
                 raise ValueError("ghi/cot need generation records.")
@@ -209,6 +209,18 @@ class SystemStatus(BaseModel):
     daily_floor: float | None = Field(None, description="Single-day alert level for this system.")
 
 
+class PeerDay(BaseModel):
+    date: str
+    system_id: str
+    gen_kwh_per_kwp: float = Field(description="The system's generation that day.")
+    neighbours_median: float | None = Field(None, description="Median generation of the other systems that day.")
+    share: float | None = Field(None, description="gen / neighbours_median (1.0 = same as neighbours); null when "
+                                                  "the day cannot be judged.")
+    usual_share: float | None = Field(None, description="The system's typical share of its neighbours.")
+    anomaly: Literal["threshold", "adaptive", "both", "single_day"] | None = Field(
+        None, description="Rule of the anomaly flag covering this day, if any.")
+
+
 class FaultsOut(BaseModel):
     summary: dict
     systems: list[SystemStatus]
@@ -259,6 +271,7 @@ class GroundwaterOut(BaseModel):
 class EstimateResponse(BaseModel):
     outputs: list[Output]
     faults: FaultsOut | None = None
+    peers: list[PeerDay] | None = None
     calibration: CalibrationOut | None = None
     ghi: list[DayEstimate] | None = None
     cot: list[DayEstimate] | None = None
@@ -303,13 +316,16 @@ def calibrate_endpoint(req: CalibrateRequest):
 
 @app.post("/estimate", response_model=EstimateResponse, response_model_exclude_none=True)
 def estimate(req: EstimateRequest):
-    """Return the requested outputs: any of faults, ghi, cot, groundwater."""
+    """Return the requested outputs: any of faults, peers, ghi, cot, groundwater."""
     gen = _frame(req.generation, "gen_kwh_per_kwp", "gen") if req.generation else None
     cons = _frame(req.consumption, "energy_kwh", "energy_kwh") if req.consumption else None
     cal = req.calibration.args() if req.calibration else {}
     gw = (req.groundwater or GroundwaterInput()).args()
-    return _run(run_estimate, req.outputs, gen, cons, **cal, **gw, pooling=req.pooling,
+    resp = _run(run_estimate, req.outputs, gen, cons, **cal, **gw, pooling=req.pooling,
                 exclude_faulty=req.exclude_faulty, fault_threshold=req.fault_threshold,
                 fault_min_days=req.fault_min_days, fault_min_reports=req.fault_min_reports,
                 fault_adaptive_k=req.fault_adaptive_k, fault_daily_k=req.fault_daily_k,
                 fault_daily_min_loss=req.fault_daily_min_loss)
+    for row in resp.get("peers") or []:
+        row["gen_kwh_per_kwp"] = row.pop("gen")  # same name as in the request
+    return resp

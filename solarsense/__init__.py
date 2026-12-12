@@ -6,7 +6,7 @@ from the energy data that solar pumps and panels already record.
 
 See the README for the method, its limits and the REST API.
 """
-from .faults import DAILY_K, adaptive_floor, check_faults, flag_underperformance, peer_ratios
+from .faults import DAILY_K, adaptive_floor, check_faults, flag_underperformance, peer_comparison, peer_ratios
 from .sensing import (Calibration, calibrate, estimate_cot, estimate_ghi, pool_generation,
                       pool_with_counts)
 from .service import ReferenceUnavailable, calibrate_place, estimate
@@ -30,6 +30,7 @@ __all__ = [
     "flag_underperformance",
     "pool_with_counts",
     "peer_ratios",
+    "peer_comparison",
     "Calibration",
     "calibrate",
     "estimate_ghi",
@@ -43,4 +44,4 @@ __all__ = [
     "abstraction_from_pump",
     "estimate_abstraction",
 ]
-__version__ = "0.3.0"
+__version__ = "0.4.0"
