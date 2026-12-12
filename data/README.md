@@ -6,6 +6,7 @@ This folder holds the inputs the notebook runs on: one continuous year, **22 Jun
 |---|---|---|
 | `nasa_power_daily.csv` | Real, public | Daily solar irradiance (GHI) and cloud optical depth from NASA POWER |
 | `sample_generation.csv` | **Synthetic** | Daily solar generation for imaginary farmers, simulated from the real irradiance and calibrated to statistics published in the paper |
+| `sample_consumption.csv` | **Synthetic** | Daily pumping energy for the same imaginary farmers, for the groundwater-abstraction demo |
 
 ## Why the farmer data is not here
 
@@ -78,6 +79,22 @@ Regenerate with:
 
 ```bash
 python scripts/make_synthetic_data.py
+```
+
+## `sample_consumption.csv` (synthetic)
+
+| Column | Type | Description |
+|---|---|---|
+| `date` | YYYY-MM-DD | Day |
+| `system_id` | text | `P1` … `P5`, the same imaginary farmers |
+| `energy_kwh` | number | Energy the pump consumed that day (kWh); 0 on days without irrigation |
+
+`scripts/make_synthetic_consumption.py` (fixed seed) builds it from the synthetic generation file and illustrative assumptions only: every imaginary system has 10 kWp of panels; the chance of irrigating on a day follows a simple seasonal pattern (more in the dry months, less in the monsoon); and on an irrigation day the pump uses 30–90% of that day's generation. **No real data or published figures are used.** It exists to show the groundwater estimate working, not to describe real pumping.
+
+Regenerate with:
+
+```bash
+python scripts/make_synthetic_consumption.py
 ```
 
 ## Running on new data

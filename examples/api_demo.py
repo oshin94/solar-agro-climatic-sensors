@@ -1,0 +1,49 @@
+"""Call the solarsense API with the demo data in data/.
+
+Start the server first:
+
+    uvicorn solarsense.api:app
+
+then run:
+
+    python examples/api_demo.py
+
+All data used here is synthetic (generation, consumption) or public
+(NASA POWER). See data/README.md.
+"""
+import json
+from pathlib import Path
+
+import httpx
+import pandas as pd
+
+ROOT = Path(__file__).resolve().parents[1]
+URL = "http://127.0.0.1:8000"
+
+gen = (pd.read_csv(ROOT / "data" / "sample_generation.csv")
+         .melt(id_vars="date", var_name="system_id", value_name="gen_kwh_per_kwp").dropna())
+nasa = pd.read_csv(ROOT / "data" / "nasa_power_daily.csv")
+reference = [{"date": f"{y}-{m:02d}-{d:02d}", "ghi": g, "cot": c}
+             for y, m, d, g, c in nasa[["YEAR", "MO", "DY", "ALLSKY_SFC_SW_DWN", "CLOUD_OD"]].itertuples(index=False)]
+cons = pd.read_csv(ROOT / "data" / "sample_consumption.csv")
+
+request = {
+    "outputs": ["ghi", "cot", "groundwater"],
+    "generation": gen.to_dict("records"),
+    "calibration": {"reference": reference},
+    # or, to fetch NASA POWER for a grid cell instead: {"location": {"lat": 22.5, "lon": 72.5}}
+    "consumption": cons.to_dict("records"),
+    "groundwater": {"pump": {"depth_to_water_m": 40, "extra_head_m": 5, "efficiency": 0.4}},
+    # or, with a measured conversion factor: {"cf_m3_per_kwh": 2.0, "cf_low": 1.6, "cf_high": 2.4}
+}
+
+r = httpx.post(f"{URL}/estimate", json=request, timeout=120)
+r.raise_for_status()
+body = r.json()
+
+print("Calibration:", json.dumps({k: body["calibration"][k] for k in ("ghi_r2", "cot_r2", "n_days")}))
+print("First GHI estimate:", body["ghi"][0])
+print("First COT estimate:", body["cot"][0])
+print("Groundwater method:", body["groundwater"]["method"])
+print("Totals (m3):", body["groundwater"]["totals"])
+print("Notes:", *body["notes"], sep="\n  ")
