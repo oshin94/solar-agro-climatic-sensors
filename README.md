@@ -6,17 +6,11 @@
 
 | You send | You get | Output to request |
 |---|---|---|
-| daily generation from 3+ nearby systems (5+ recommended) | **anomaly detection**: days and periods when a system generates less than its neighbours, a likely fault (dust, wiring, shading, local grid or transformer trips, outages) | `faults` |
+| daily generation (kWh/kWp) from 3+ nearby systems (5+ recommended) | **anomaly detection**: days and periods when a system generates less than its neighbours, a likely fault (dust, wiring, shading, local grid or transformer trips, outages) | `faults` |
 | same as `faults` | **peer comparison**: each system against its neighbours, day by day | `peers` |
 | daily generation, ideally from several systems | daily **global horizontal irradiance** (GHI, solar energy reaching the ground, kWh/m²/day) with a range and confidence label | `ghi` |
 | same as `ghi` | daily **cloud optical thickness** (COT, how much clouds block sunlight), directional, with a range and confidence label | `cot` |
 | daily **energy consumption** of each pump (kWh); more pump details if available | **groundwater abstraction** (m³ of water pumped) with a range, per pump and for the area | `groundwater` |
-
-Every `/estimate` response also carries plain-language `warnings` and `notes`.
-
-> **Status:** version 0.4, a research-backed prototype. The API may change before 1.0, so pin the version or commit you build on.
-
-**Generation** is the day's energy divided by installed capacity (kWh/kWp, also called specific yield), so systems of different sizes compare. Example: a 7.5 kWp system that produced 33 kWh → 33 ÷ 7.5 = **4.4 kWh/kWp** (typically 4–6 on a sunny day).
 
 ## Quick start
 
@@ -136,6 +130,8 @@ A full request (send only what the requested outputs need):
 | `consumption` | `groundwater` | one record per pump per day: the pump's **energy consumption** (kWh) |
 | `groundwater` | optional | how to get the conversion factor (below); omit if only energy is known |
 
+**Generation** is the day's energy divided by installed capacity (kWh/kWp, also called specific yield), so systems of different sizes compare. Example: a 7.5 kWp system that produced 33 kWh → 33 ÷ 7.5 = **4.4 kWh/kWp** (typically 4–6 on a sunny day).
+
 **Calibration** is needed only for `ghi` and `cot`. Call `/calibrate` once per area with a few months to a year of generation and one reference, save the returned `calibration`, then send it as `coefficients` with every `/estimate`; no external data is fetched after that. References:
 
 - `location`: latitude and longitude; NASA POWER satellite data is fetched for a grid cell rounded to 0.5° (about 50 km), so no farm can be located.
@@ -167,7 +163,7 @@ Use the best information you have:
 
 | You have | Send in `groundwater` | Best for |
 |---|---|---|
-| **Only energy consumption** | nothing | trends over time; absolute volumes uncertain by up to about 2× |
+| **Only energy consumption** | nothing | trends over time; add aquifer type or pump details for closer volumes |
 | **Aquifer type**: `alluvial` or `hard_rock` | `{"reference": {"aquifer": "alluvial"}}` | village or area totals |
 | **Aquifer type and pump size** (HP) | `{"reference": {"aquifer": "hard_rock", "pump_hp": 5}}` | rough per-pump estimates |
 | **CF measured on the pump** (flow-meter test: m³ ÷ kWh) | `{"cf_m3_per_kwh": 6.5}` | individual pumps; most accurate (±20% unless you give `cf_low`/`cf_high`) |
@@ -226,7 +222,7 @@ Pump fields: `depth_to_water_m` (pumping water level), `extra_head_m` (lift abov
 | `calibration` | coefficients to reuse, with accuracy: `ghi_r2_cv` (held-out days) is the figure to expect on new days |
 | `ghi`, `cot` | daily estimate with a 95% range, `n_systems` and `confidence`; `in_calibration_range: false` marks unusual days |
 | `groundwater` | m³ with range per day, per pump (`totals`) and for all pumps (`area_total`); `method` shows the CF used |
-| `warnings` / `notes` | what lowers trust in the result / how it was produced |
+| `warnings` / `notes` | plain-language notes on every `/estimate` response: what lowers trust in the result / how it was produced |
 
 Invalid input (for example duplicate records for a system on one day) returns 422 with what to fix; an unreachable NASA POWER returns 502. Up to 100,000 records per list.
 
@@ -324,7 +320,7 @@ SolarSense grew out of fieldwork with farmers in Gujarat's Suryashakti Kisan Yoj
 
 ### Reproducing the analysis
 
-`pip install -r requirements.txt` (the notebook's dependencies; the package itself installs with `pip install -e .`), then run `analysis.ipynb` (outputs go to `results/`). It runs on the demo data, which shows how the method works but is not evidence; see [data/README.md](data/README.md). In the paper's original notebook, the COT cross-validation rows for mean and max pooling used each other's models; the code here corrects this, and GHI and median COT results are unaffected.
+`pip install -r requirements.txt` (the notebook's dependencies; the package itself installs with `pip install -e .`), then run `analysis.ipynb` (outputs go to `results/`). It runs on the demo data to show how the method works; the paper's results come from the field data. See [data/README.md](data/README.md). In the paper's original notebook, the COT cross-validation rows for mean and max pooling used each other's models; the code here corrects this, and GHI and median COT results are unaffected.
 
 ## Citation and licence
 
