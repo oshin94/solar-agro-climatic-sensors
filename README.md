@@ -6,11 +6,10 @@
 
 | You send | You get | Output to request |
 |---|---|---|
-| daily generation (kWh/kWp) from 3+ nearby systems (5+ recommended) | **anomaly detection**: days and periods when a system generates less than its neighbours, a likely fault (dust, wiring, shading, local grid or transformer trips, outages) | `faults` |
-| same as `faults` | **peer comparison**: each system against its neighbours, day by day | `peers` |
-| daily generation, ideally from several systems | daily **global horizontal irradiance** (GHI, solar energy reaching the ground, kWh/m²/day) with a range and confidence label | `ghi` |
-| same as `ghi` | daily **cloud optical thickness** (COT, how much clouds block sunlight), directional, with a range and confidence label | `cot` |
-| daily **energy consumption** of each pump (kWh); more pump details if available | **groundwater abstraction** (m³ of water pumped) with a range, per pump and for the area | `groundwater` |
+| daily generation (kWh/kWp) from 3+ nearby systems (5+ recommended) | **anomaly detection**: days and periods when a system generates less than its neighbours, a likely fault (dust, wiring, shading, local grid or transformer trips, outages), plus the daily **peer comparison** behind it | `faults`, `peers` |
+| daily generation (kWh/kWp) from one or more nearby systems (several recommended) | daily **global horizontal irradiance** (GHI, solar energy reaching the ground, kWh/m²/day) with a range and confidence label | `ghi` |
+| daily generation (kWh/kWp) from one or more nearby systems (several recommended) | daily **cloud optical thickness** (COT, how much clouds block sunlight), directional, with a range and confidence label | `cot` |
+| daily energy consumption (kWh) of each pump, plus pump details if available | **groundwater abstraction** (m³ of water pumped) with a range, per pump and for the area | `groundwater` |
 
 ## Quick start
 
