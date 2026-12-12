@@ -7,3 +7,4 @@ data/generation_daily.csv
 id_map.csv
 .ipynb_checkpoints/
 __pycache__/
+.pytest_cache/

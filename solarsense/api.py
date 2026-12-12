@@ -221,7 +221,8 @@ def estimate(req: EstimateRequest):
         except ValueError as e:
             raise HTTPException(422, f"groundwater: {e}") from e
         resp["groundwater"] = {
-            "method": {k: (round(v, 4) if isinstance(v, float) else v) for k, v in info.items()},
+            "method": {k: ([round(x, 4) for x in v] if isinstance(v, list)
+                           else round(v, 4) if isinstance(v, float) else v) for k, v in info.items()},
             "totals": totals,
             "daily": _records(pd.concat(daily)),
         }

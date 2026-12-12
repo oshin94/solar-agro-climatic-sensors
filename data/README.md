@@ -1,6 +1,6 @@
 # Data
 
-This folder holds the inputs the notebook runs on: one continuous year, **22 June 2024 to 18 June 2025 (362 days, no gaps)**. **No real farmer data is included.**
+This folder holds the inputs the notebook, the API demo and the tests run on: one continuous year, **22 June 2024 to 18 June 2025 (362 days, no gaps)**. **No real farmer data is included.**
 
 | File | Type | Contents |
 |---|---|---|
@@ -10,7 +10,7 @@ This folder holds the inputs the notebook runs on: one continuous year, **22 Jun
 
 ## Why the farmer data is not here
 
-Daily generation reveals how much a farmer earns from selling electricity, and farmers in the study were cautious about sharing it. The real data is held privately by the authors and shared for research only with the farmers' consent. Nothing in this folder can be traced to a real person, farm, village or feeder.
+Daily generation reveals how much a farmer earns from selling electricity, pumping energy reveals how much water they use, and farmers in the study were cautious about sharing it. The real data is held privately by the authors and shared for research only with the farmers' consent. Nothing in this folder can be traced to a real person, farm, village or feeder.
 
 ## File formats
 
@@ -99,7 +99,7 @@ python scripts/make_synthetic_consumption.py
 
 ## Running on new data
 
-Real data should be kept **outside this repository**; the notebook reads it through `GEN_PATH` and `NASA_PATH` in its first cell. File formats and the parser are described in the main [README](../README.md#running-on-new-data). The repository's `.gitignore` also blocks common raw-data files as an extra safeguard, not a substitute.
+Real data should be kept **outside this repository**; the notebook reads it through `GEN_PATH` and `NASA_PATH` in its first cell, and the API receives it per request without storing it. File formats and the parser are described in the main [README](../README.md#running-on-new-data). The repository's `.gitignore` also blocks common raw-data files as an extra safeguard, not a substitute.
 
 ## Licence
 
