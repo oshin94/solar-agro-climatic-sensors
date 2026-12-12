@@ -26,7 +26,7 @@ from .sensing import (POOLING, RECOMMENDED_DAYS, Calibration, calibrate, estimat
                       pool_with_counts)
 
 app = FastAPI(
-    title="solarsense",
+    title="SolarSense",
     version=__version__,
     description=(
         "Flag underperforming systems and estimate solar irradiance (GHI), "

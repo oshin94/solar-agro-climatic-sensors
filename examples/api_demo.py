@@ -1,4 +1,4 @@
-"""Call the solarsense API with the demo data in data/.
+"""Call the SolarSense API with the demo data in data/.
 
 Start the server first:
 

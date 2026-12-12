@@ -1,4 +1,4 @@
-"""solarsense: flag faults and estimate irradiance, cloud thickness and groundwater abstraction
+"""SolarSense: flag faults and estimate irradiance, cloud thickness and groundwater abstraction
 from the energy data that solar pumps and panels already record.
 
     from solarsense import calibrate, estimate_ghi, estimate_cot, estimate_abstraction
