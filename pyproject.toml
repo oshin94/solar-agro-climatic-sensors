@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "solarsense"
-version = "0.1.0"
+version = "0.2.0"
 description = "Estimate irradiance, cloud thickness and groundwater abstraction from solar pump and panel energy data."
 readme = "README.md"
 license = {text = "MIT"}

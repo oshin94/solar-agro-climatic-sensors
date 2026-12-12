@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import solarsense.api as api_module
+import solarsense.service as service_module
 from solarsense import (PumpSpec, calibrate, conversion_factor, estimate_abstraction,
                         estimate_cot, estimate_ghi, pool_generation)
 from solarsense.nasa import coarse, parse_power_csv
@@ -151,7 +152,7 @@ def test_calibrate_then_reuse_coefficients(client, demo):
 
 def test_location_calibration_uses_nasa(client, demo, monkeypatch):
     long, ref = demo
-    monkeypatch.setattr(api_module, "fetch_power", lambda *a, **k: ref)
+    monkeypatch.setattr(service_module, "fetch_power", lambda *a, **k: ref)
     r = client.post("/estimate", json={"outputs": ["ghi"], "generation": _gen_records(long),
                                        "calibration": {"location": {"lat": 22.5, "lon": 72.5}}})
     assert r.status_code == 200, r.text
@@ -328,3 +329,87 @@ def test_groundwater_with_energy_only(client):
     r = client.post("/estimate", json={"outputs": ["groundwater"], "consumption": cons.to_dict("records"),
                                        "groundwater": {"cf_m3_per_kwh": 5, "pump": {"total_head_m": 10}}})
     assert r.status_code == 422
+
+
+# ---------- review fixes ----------
+
+def _peers(fn, n=5, days=60):
+    return pd.DataFrame([{"date": d, "system_id": f"S{i}", "gen": 4.0 * fn(i, k)}
+                         for k, d in enumerate(pd.date_range("2025-01-01", periods=days)) for i in range(n)])
+
+
+def test_persistent_and_long_faults_are_flagged():
+    from solarsense import check_faults
+    flags, systems, _ = check_faults(_peers(lambda i, k: 0.5 if i == 0 else 1))
+    assert (flags["system_id"] == "S0").any()
+    assert systems.set_index("system_id").loc["S0", "typical_ratio"] == pytest.approx(0.5)
+    flags, _, _ = check_faults(_peers(lambda i, k: 0.4 if i == 0 and k >= 20 else 1))
+    assert flags.loc[flags["system_id"] == "S0", "days"].sum() >= 35
+
+
+def test_slightly_different_panels_are_not_flagged():
+    from solarsense import check_faults
+    flags, _, _ = check_faults(_peers(lambda i, k: 0.85 if i == 0 else 1.1 if i == 1 else 1))
+    assert flags.empty
+
+
+def test_duplicates_and_mixed_ids_rejected(client):
+    rec = {"date": "2025-01-01", "energy_kwh": 10, "system_id": "A"}
+    r = client.post("/estimate", json={"outputs": ["groundwater"], "consumption": [rec, rec]})
+    assert r.status_code == 422 and "duplicate" in r.text
+    r = client.post("/estimate", json={"outputs": ["groundwater"],
+                                       "consumption": [rec, {"date": "2025-01-02", "energy_kwh": 10}]})
+    assert r.status_code == 422 and "system_id" in r.text
+
+
+def test_cf_and_efficiency_must_lie_in_their_range(client):
+    cons = [{"date": "2025-01-01", "energy_kwh": 1}]
+    r = client.post("/estimate", json={"outputs": ["groundwater"], "consumption": cons,
+                                       "groundwater": {"cf_m3_per_kwh": 5, "cf_low": 8, "cf_high": 9}})
+    assert r.status_code == 422
+    r = client.post("/estimate", json={"outputs": ["groundwater"], "consumption": cons,
+                                       "groundwater": {"pump": {"total_head_m": 10, "efficiency": 0.5,
+                                                                "efficiency_low": 0.1, "efficiency_high": 0.3}}})
+    assert r.status_code == 422
+
+
+def test_bad_coefficients_give_422_not_500(demo):
+    long, _ = demo
+    c = TestClient(api_module.app, raise_server_exceptions=False)
+    for coeffs in ({"ghi_slope": "x", "ghi_intercept": 1}, {"ghi_slope": 1.0}, {}):
+        r = c.post("/estimate", json={"outputs": ["ghi"], "generation": _gen_records(long, 40),
+                                      "calibration": {"coefficients": coeffs}})
+        assert r.status_code == 422, coeffs
+
+
+def test_calibration_reports_cross_validated_accuracy(demo):
+    long, ref = demo
+    cal = calibrate(long.groupby("date")["gen"].median().rename("gen").set_axis(
+        pd.to_datetime(long.groupby("date")["gen"].median().index)), ref)
+    assert cal.ghi_r2_cv is not None and cal.ghi_r2_cv <= cal.ghi_r2 + 1e-9
+
+
+def test_request_limits(client):
+    r = client.post("/estimate", json={"outputs": ["groundwater"],
+                                       "consumption": [{"date": "2025-01-01", "energy_kwh": 1, "system_id": "x" * 65}]})
+    assert r.status_code == 422
+
+
+def test_nasa_failure_is_a_clean_502(client, demo, monkeypatch):
+    long, _ = demo
+    def boom(*a, **k):
+        raise OSError("internal detail")
+    monkeypatch.setattr(service_module, "fetch_power", boom)
+    r = client.post("/estimate", json={"outputs": ["ghi"], "generation": _gen_records(long, 40),
+                                       "calibration": {"location": {"lat": 22.5, "lon": 72.5}}})
+    assert r.status_code == 502 and "internal detail" not in r.text
+
+
+def test_library_estimate_matches_api(client):
+    from solarsense import estimate
+    cons = pd.read_csv(DATA / "sample_consumption.csv").head(30)
+    lib = estimate(["groundwater"], consumption=cons, aquifer="alluvial")
+    api = client.post("/estimate", json={"outputs": ["groundwater"], "consumption": cons.to_dict("records"),
+                                         "groundwater": {"reference": {"aquifer": "alluvial"}}}).json()
+    assert lib["groundwater"]["area_total"] == api["groundwater"]["area_total"]
+    assert lib["warnings"] == api["warnings"]

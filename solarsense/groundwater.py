@@ -156,7 +156,9 @@ class PumpSpec:
         for v in (e, lo, hi):
             if not 0 < v <= 1:
                 raise ValueError("Efficiency must be between 0 and 1.")
-        return float(e), float(min(lo, hi)), float(max(lo, hi)), assumed
+        if not lo <= e <= hi:
+            raise ValueError("Efficiency must lie within efficiency_low to efficiency_high.")
+        return float(e), float(lo), float(hi), assumed
 
 
 def conversion_factor(head_m: float, efficiency: float) -> float:
@@ -175,7 +177,8 @@ def abstraction_from_cf(energy_kwh: pd.Series, cf: float,
         raise ValueError("Pumping energy cannot be negative.")
     lo = cf if cf_low is None else cf_low
     hi = cf if cf_high is None else cf_high
-    lo, hi = min(lo, hi), max(lo, hi)
+    if not lo <= cf <= hi:
+        raise ValueError("The conversion factor must lie within cf_low to cf_high.")
     return pd.DataFrame({
         "date": energy_kwh.index, "energy_kwh": energy_kwh.values,
         "abstraction_m3": (energy_kwh * cf).values,
@@ -212,7 +215,7 @@ def estimate_abstraction(energy_kwh: pd.Series, cf: float | None = None,
         lo = cf if cf_low is None else cf_low
         hi = cf if cf_high is None else cf_high
         return table, {"method": "measured", "cf_m3_per_kwh": cf,
-                       "cf_range": [min(lo, hi), max(lo, hi)], "range_assumed": spread_assumed}
+                       "cf_range": [lo, hi], "range_assumed": spread_assumed}
     if pump is not None:
         return abstraction_from_pump(energy_kwh, pump)
     raise ValueError("Give either a conversion factor (cf) or a pump spec.")

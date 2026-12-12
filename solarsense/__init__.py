@@ -1,13 +1,15 @@
 """SolarSense: flag faults and estimate irradiance, cloud thickness and groundwater abstraction
 from the energy data that solar pumps and panels already record.
 
-    from solarsense import calibrate, estimate_ghi, estimate_cot, estimate_abstraction
+    from solarsense import estimate          # every output in one call, with warnings
+    from solarsense import check_faults, calibrate, estimate_ghi, estimate_abstraction   # building blocks
 
 See the README for the method, its limits and the REST API.
 """
 from .faults import check_faults, flag_underperformance, peer_ratios
 from .sensing import (Calibration, calibrate, estimate_cot, estimate_ghi, pool_generation,
                       pool_with_counts)
+from .service import ReferenceUnavailable, calibrate_place, estimate
 from .groundwater import (
     PumpSpec,
     generic_cf,
@@ -19,6 +21,9 @@ from .groundwater import (
 )
 
 __all__ = [
+    "estimate",
+    "calibrate_place",
+    "ReferenceUnavailable",
     "check_faults",
     "flag_underperformance",
     "pool_with_counts",
@@ -36,4 +41,4 @@ __all__ = [
     "abstraction_from_pump",
     "estimate_abstraction",
 ]
-__version__ = "0.1.0"
+__version__ = "0.2.0"

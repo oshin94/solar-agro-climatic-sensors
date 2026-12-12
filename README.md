@@ -11,7 +11,7 @@
 
 Every estimate comes with a low–high range, a confidence label and plain-language warnings.
 
-**Generation** is daily energy divided by installed capacity (kWh/kWp, also called specific yield), so systems of different sizes can be compared.
+**Generation** is the day's energy divided by installed capacity (kWh/kWp, also called specific yield), so systems of different sizes can be compared. Example: a 7.5 kWp system that produced 33 kWh → 33 ÷ 7.5 = **4.4 kWh/kWp** (typically 4–6 on a sunny day). Send this value, not raw kWh.
 
 ## Quick start
 
@@ -24,16 +24,17 @@ pip install -e ".[api]"
 uvicorn solarsense.api:app --reload
 ```
 
-Open <http://127.0.0.1:8000/docs> to try every endpoint in the browser, or send a request with nothing but pumping energy:
+Open <http://127.0.0.1:8000/docs> to try every endpoint in the browser, or send a request:
 
 ```bash
 curl -X POST http://127.0.0.1:8000/estimate -H "Content-Type: application/json" -d '{
   "outputs": ["groundwater"],
-  "consumption": [{"date": "2024-06-22", "energy_kwh": 26.0, "system_id": "P1"}]
+  "consumption": [{"date": "2024-06-22", "energy_kwh": 26.0, "system_id": "P1"}],
+  "groundwater": {"reference": {"aquifer": "alluvial"}}
 }'
 ```
 
-It returns about **161 m³ (range 122–244 m³)** for 26 kWh, with a warning that more detail about the pump or aquifer would narrow the range.
+It returns about **175 m³, likely 122–244 m³**, for a pump in an alluvial aquifer that consumed 26 kWh, using the area average measured in Gujarat. Without `groundwater`, a generic factor is used and the range is wider.
 
 `python examples/api_demo.py` runs all four outputs on a year of demo data. Run the tests with `pip install -e ".[dev]"` and `pytest`.
 
@@ -48,8 +49,8 @@ flowchart LR
     E["Daily pumping energy<br/>(kWh)"] --> X["× conversion factor<br/>(m³/kWh)"] --> W["groundwater"]
 ```
 
-- **Faults:** each system is compared with the median of its neighbours on the same day. Weather affects all of them alike, so a sustained drop in one system points to a local fault.
-- **GHI and COT:** pooled generation is fitted against irradiance and cloud data for the area: GHI rises linearly with generation, and COT falls exponentially. Pooling several systems gives better fits than any single panel.
+- **Faults:** each system is compared with the median of its neighbours on the same day. Weather affects all of them alike, so a sustained drop in one system points to a local fault. Sudden drops are judged against the system's own usual level; a system that runs well below its peers all the time is flagged too.
+- **GHI and COT:** pooled generation is fitted once against irradiance and cloud data for the area (calibration): GHI rises linearly with generation, and COT falls exponentially. The saved coefficients then turn each day's generation into estimates. Pooling several systems gives better fits than any single panel.
 - **Groundwater:** water pumped = energy consumed × **conversion factor** (CF, m³ of water per kWh), which depends on the pump, its depth and the aquifer.
 
 <details>
@@ -114,18 +115,22 @@ A full request (send only what the requested outputs need):
 
 | Field | Needed for | What to send |
 |---|---|---|
-| `generation` | `faults`, `ghi`, `cot` | one record per system per day: date, generation (kWh/kWp) and a pseudonymous `system_id` such as `P1`. Send `0` for a day with no output; omit days with no report |
+| `generation` | `faults`, `ghi`, `cot` | one record per system per day: date, generation (kWh/kWp) and a pseudonymous `system_id` such as `P1` (required when sending several systems). Send `0` for a day with no output; omit days with no report |
 | `calibration` | `ghi`, `cot` | reference data for the area (below) |
 | `consumption` | `groundwater` | one record per pump per day: energy the pump **consumed** (kWh), not energy generated or exported |
 | `groundwater` | optional | how to get the conversion factor ([below](#groundwater-choosing-a-conversion-factor)); leave out if only energy is known |
 
-**Calibration** fits the GHI and COT models for your area. Choose one:
+**Calibration** fits the GHI and COT models for your area. It is only needed for `ghi` and `cot`; `faults` and `groundwater` never use it. Recommended flow:
 
-- `location`: latitude and longitude. NASA POWER satellite data is fetched automatically; coordinates are first rounded to a 0.5° grid (about 50 km), so no farm can be located.
+1. **Once per area:** `POST /calibrate` with a year or so of generation and a reference, and save the returned `calibration`.
+2. **Every time after:** `POST /estimate` with `"calibration": {"coefficients": <saved calibration>}`. No external data is fetched.
+
+References for step 1:
+
+- `location`: latitude and longitude. NASA POWER satellite data is fetched; coordinates are first rounded to a 0.5° grid (about 50 km), so no farm can be located. Inside `/estimate` this also works, but fetches NASA POWER on every call.
 - `reference`: your own daily `ghi` and/or `cot`, for example from a pyranometer or weather station.
-- `coefficients`: returned by an earlier `/calibrate` call for the same place.
 
-It needs at least 10 days where generation and reference data overlap; 25+ is recommended.
+It needs at least 10 days where generation and reference data overlap; 25+ is recommended, and a full year covers all seasons.
 
 Optional settings:
 
@@ -141,7 +146,7 @@ Optional settings:
 
 Both work best with several nearby systems of the same kind, as farmers in the study did on WhatsApp.
 
-- **Faults:** send at least 3 systems; 5 or more is recommended, as gains from extra peers level off around five. A reported `0` while peers generate counts as an outage. Days with fewer than 3 systems reporting, or heavy cloud (peers below 1 kWh/kWp), are not judged.
+- **Faults:** send at least 3 systems; 5 or more is recommended, as gains from extra peers level off around five. A reported `0` while peers generate counts as an outage. Days with fewer than 3 systems reporting, or heavy cloud (peers below 1 kWh/kWp), are not judged. Each system's `typical_ratio` shows its usual output against its peers; below the threshold (0.6) it is underperforming persistently, for example from permanent shading or a dead string.
 - **GHI and COT:** systems are pooled into one value per day. Each day reports `n_systems` and a `confidence` label: `high` (5+), `medium` (3–4), `low` (2) or `single` (1). A single system works, with a warning.
 - **COT** is directional: it separates cloudier from clearer days rather than giving a precise value.
 
@@ -169,12 +174,13 @@ Shortened, from the demo data:
 {
   "faults": {
     "summary": {"systems": 5, "days": 362, "median_systems_per_day": 5.0, "days_with_too_few_peers": 0},
-    "systems": [{"system_id": "P4", "status": "flagged", "reports": 362, "days_compared": 350, "outage_days": 0}],
+    "systems": [{"system_id": "P4", "status": "flagged", "reports": 362, "days_compared": 350,
+                 "outage_days": 0, "typical_ratio": 1.059}],
     "flags": [{"system_id": "P4", "start": "2025-01-10", "end": "2025-01-21", "days": 12, "mean_ratio": 0.45}]
   },
-  "calibration": {"ghi_slope": 0.957, "ghi_intercept": 1.589, "ghi_r2": 0.764, "n_days": 362,
-                  "pooling": "median", "median_systems_per_day": 5.0, "source": "user"},
-  "ghi": [{"date": "2024-06-22", "ghi": 4.77, "ghi_low": 3.38, "ghi_high": 6.15,
+  "calibration": {"ghi_slope": 0.957, "ghi_intercept": 1.589, "ghi_r2": 0.764, "ghi_r2_cv": 0.731,
+                  "n_days": 362, "pooling": "median", "median_systems_per_day": 5.0, "source": "user"},
+  "ghi": [{"date": "2024-06-22", "ghi": 4.77, "ghi_low": 3.29, "ghi_high": 6.24,
            "in_calibration_range": true, "n_systems": 5, "confidence": "high"}],
   "groundwater": {
     "method": {"method": "physics", "head_m": 12.0, "efficiency": 0.23, "cf_m3_per_kwh": 7.03, "cf_range": [5.5, 8.56]},
@@ -191,15 +197,15 @@ Shortened, from the demo data:
 
 | Part | Meaning |
 |---|---|
-| `faults.systems` | `status` per system: `ok`, `flagged` or `insufficient_data`; `outage_days` counts days reported as 0 while peers generated |
-| `faults.flags` | each flagged period; `mean_ratio` is output relative to peers (0.45 = 45%) |
-| `calibration` | fitted coefficients, R² (goodness of fit, 1 = perfect), days used and pooling; reuse via `coefficients` |
-| `ghi`, `cot` | daily estimate with a 95% range, `n_systems` and `confidence`; `in_calibration_range: false` marks days outside the conditions seen in calibration |
+| `faults.systems` | `status` per system: `ok`, `flagged` or `insufficient_data`; `outage_days` counts days reported as 0 while peers generated; `typical_ratio` is usual output against peers |
+| `faults.flags` | each flagged period; `mean_ratio` is output relative to the system's usual level (0.45 = 45%) |
+| `calibration` | fitted coefficients and their accuracy: `ghi_r2` on the fitted days, `ghi_r2_cv` on held-out days (cross-validated, the figure to trust; R² of 1 = perfect); reuse via `coefficients` |
+| `ghi`, `cot` | daily estimate with a 95% range from held-out errors, `n_systems` and `confidence`; `in_calibration_range: false` marks days outside the conditions seen in calibration |
 | `groundwater` | abstraction (m³) with range per day, per pump (`totals`) and for all pumps (`area_total`); `method` shows the CF used |
 | `warnings` | anything that lowers trust in the result (few systems, little calibration data, assumed efficiency, generic or average CF) |
 | `notes` | how the result was produced (what was pooled or excluded) |
 
-Missing or inconsistent inputs return HTTP 422 with a message saying what to add.
+Missing or inconsistent inputs (for example duplicate records for a system on one day, or a factor outside its own range) return HTTP 422 with a message saying what to fix. If NASA POWER cannot be reached, the API returns 502; send `reference` or saved `coefficients` instead. Each list may hold up to 100,000 records.
 
 ## Use as a Python library
 
@@ -211,27 +217,23 @@ The package is imported as `solarsense`.
 
 ```python
 import pandas as pd
-from solarsense import (PumpSpec, calibrate, check_faults, estimate_abstraction, estimate_ghi,
-                        generic_cf, pool_with_counts, reference_cf)
-from solarsense.nasa import fetch_power
+from solarsense import calibrate_place, estimate
 
-# One row per system per day: date, system_id, gen (kWh/kWp)
-records = pd.read_csv("my_generation.csv")
+# Demo files: one row per system per day
+gen = (pd.read_csv("data/sample_generation.csv")                       # date, P1..P5 (kWh/kWp)
+         .melt(id_vars="date", var_name="system_id", value_name="gen").dropna())
+cons = pd.read_csv("data/sample_consumption.csv")                      # date, system_id, energy_kwh
 
-flags, systems, summary = check_faults(records)              # 3+ systems, 5+ recommended
-pooled = pool_with_counts(records)                          # daily median, n_systems, confidence
-ref = fetch_power(22.5, 72.5, "2024-06-22", "2025-06-18")   # NASA POWER GHI and COT
-cal = calibrate(pooled["gen"], ref, n_systems=pooled["n_systems"])
-ghi = estimate_ghi(pooled["gen"], cal)                      # daily GHI with 95% range
+# Every output in one call, with the same warnings and notes as the API
+result = estimate(["faults", "groundwater"], generation=gen, consumption=cons, aquifer="alluvial")
+print(result["faults"]["flags"], result["groundwater"]["area_total"], result["warnings"])
 
-# energy_kwh: daily pumping energy consumed (pandas Series indexed by date)
-cf, low, high = generic_cf()                                # energy only
-water, info = estimate_abstraction(energy_kwh, cf=cf, cf_low=low, cf_high=high)
-cf, low, high, _ = reference_cf("alluvial")                 # aquifer type known
-water, info = estimate_abstraction(energy_kwh, cf=cf, cf_low=low, cf_high=high)
-water, info = estimate_abstraction(energy_kwh, cf=6.5)      # CF measured on the pump (±20%)
-water, info = estimate_abstraction(energy_kwh, pump=PumpSpec(depth_to_water_m=10, extra_head_m=2))
+# GHI/COT: calibrate once per area, then reuse the coefficients
+cal = calibrate_place(gen, location=(22.5, 72.5))["calibration"]      # fetches NASA POWER once
+ghi = estimate(["ghi"], generation=gen, coefficients=cal)["ghi"]
 ```
+
+Groundwater options in `estimate`: `cf=6.5` (measured; optional `cf_low`, `cf_high`), `aquifer="hard_rock"` (optional `pump_hp`), `pump=PumpSpec(depth_to_water_m=10, extra_head_m=2)`, or none for energy only. The building blocks (`check_faults`, `pool_with_counts`, `calibrate`, `estimate_ghi`, `estimate_cot`, `estimate_abstraction`) are also exported.
 
 ## Bring your own data
 
@@ -266,13 +268,15 @@ It keeps only senders in the ID map and writes only the pseudonymous ID, date an
 
 Generation reveals a farmer's income and pumping energy reveals their water use, so SolarSense is designed so no farmer can be identified:
 
-- **The API stores nothing.** Request data is used for that request only and is not saved or logged.
+- **SolarSense stores nothing.** Request data is used for that request only and is not saved or logged by this code.
 - **Pseudonymous IDs only.** Send labels such as `P1`, never names or phone numbers.
 - **Coarse location only.** Coordinates are rounded to a 0.5° grid before contacting NASA POWER.
 - **No farmer data is published.** Real data is held by the authors and shared for research only with farmers' consent.
 - **Farmers decide.** Built with farmers, not extracted from them. Study participants gave informed consent, and any new collection needs fresh consent for its purpose.
 
 Anyone deploying SolarSense should do the same: pseudonymise at intake, never publish raw data, share only with consent.
+
+**Hosting the API for others:** the web server, proxy or platform may log requests even though SolarSense does not, so turn off request-body logging. Serve over HTTPS, and put authentication and rate limiting in front (for example at the reverse proxy); the API has none built in, which is fine for local use.
 
 ## Roadmap
 
@@ -297,6 +301,7 @@ Issues and pull requests are welcome, especially data-source adapters, field val
 
 ```
 solarsense/                    SolarSense package and API
+  service.py                   every output in one call, with warnings (used by the API)
   faults.py                    peer comparison and fault flags
   sensing.py                   pooling, calibration, GHI and COT
   groundwater.py               conversion factors and abstraction
@@ -325,7 +330,7 @@ SolarSense grew out of fieldwork with farmers in Gujarat's Suryashakti Kisan Yoj
 ### Key findings
 
 - **Generation tracks GHI closely:** R² up to 0.76 against NASA POWER satellite data.
-- **Pooling helps:** the daily median across farmers beat any single panel (R² 0.76 vs 0.54–0.72) and was the most robust in cross-validation.
+- **Pooling helps:** the daily median across farmers beat any single panel (R² 0.76 vs 0.54–0.72, in-sample) and was the most robust in cross-validation. The API reports both figures for your data (`ghi_r2`, `ghi_r2_cv`).
 - **Peers agree:** daily generation correlates at 0.62–0.90 between farmers, which is what makes peer comparison work for fault detection.
 - **COT is captured directionally:** R² 0.40–0.45 for pooled models.
 - **Energy tracks groundwater abstraction** (Alam et al. 2023): modelled abstraction matched flow-meter readings with R² 0.92 in alluvial and 0.69 in hard-rock aquifers; errors were mostly within 10–12% of annual irrigation needs; overall pump efficiency averaged 23%.
@@ -349,8 +354,8 @@ Run all cells; figures and tables are written to `results/`. To use other data, 
 
 ### Method in brief
 
-- **Models:** GHI = α · Gen + c (linear); COT = a · e^(b · Gen) (exponential decay); fitted per area; ranges are 95% prediction bands.
-- **Faults:** each system's generation divided by the median of the other systems that day, normalised to its usual level, smoothed with a 7-report rolling median.
+- **Models:** GHI = α · Gen + c (linear); COT = a · e^(b · Gen) (exponential decay); fitted per area; accuracy and 95% ranges come from 5-fold blocked cross-validation (contiguous blocks keep seasons together).
+- **Faults:** each system's generation divided by the median of the other systems that day, normalised to its usual level (unless that level is itself below the threshold), smoothed with a 7-report rolling median.
 - **Groundwater:** V = CF × E. Physics-based CF = η × 367 / H, with H = depth to water + lift + pipe friction (Hazen–Williams), following Alam et al. (2023).
 
 ## Citation and licence

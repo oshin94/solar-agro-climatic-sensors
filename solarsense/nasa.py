@@ -22,7 +22,7 @@ def coarse(coord: float, step: float = 0.5) -> float:
     return round(round(coord / step) * step, 4)
 
 
-def fetch_power(lat: float, lon: float, start: str, end: str, timeout: int = 60) -> pd.DataFrame:
+def fetch_power(lat: float, lon: float, start: str, end: str, timeout: int = 20) -> pd.DataFrame:
     """Daily ``date``, ``ghi`` (kWh/m2/day) and ``cot`` for a grid cell.
 
     ``start``/``end`` are dates (YYYY-MM-DD). Coordinates are snapped to a

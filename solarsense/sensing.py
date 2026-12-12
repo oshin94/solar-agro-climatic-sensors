@@ -32,6 +32,10 @@ MIN_DAYS = 10            # fewer calibration days than this is refused
 RECOMMENDED_DAYS = 25    # paper's minimum data points per participant
 POOLING = ("median", "mean", "max")
 Z95 = 1.96
+CV_FOLDS = 5             # blocked folds for out-of-sample accuracy
+NUMERIC_FIELDS = ("ghi_slope", "ghi_intercept", "ghi_r2", "ghi_r2_cv", "ghi_resid_std",
+                  "cot_a", "cot_b", "cot_r2", "cot_r2_cv", "cot_resid_std", "gen_min", "gen_max",
+                  "median_systems_per_day")
 
 
 def confidence(n_systems: int) -> str:
@@ -51,11 +55,13 @@ class Calibration:
 
     ghi_slope: float | None = None
     ghi_intercept: float | None = None
-    ghi_r2: float | None = None
-    ghi_resid_std: float | None = None   # kWh/m2/day
+    ghi_r2: float | None = None          # in-sample (fit) R2
+    ghi_r2_cv: float | None = None       # out-of-sample R2, blocked cross-validation
+    ghi_resid_std: float | None = None   # kWh/m2/day, from out-of-sample errors
     cot_a: float | None = None
     cot_b: float | None = None
     cot_r2: float | None = None
+    cot_r2_cv: float | None = None
     cot_resid_std: float | None = None
     n_days: int = 0
     gen_min: float | None = None          # calibration range of Gen (kWh/kWp)
@@ -70,8 +76,25 @@ class Calibration:
 
     @classmethod
     def from_dict(cls, d: dict) -> "Calibration":
+        """Rebuild saved coefficients, checking their types."""
+        if not isinstance(d, dict):
+            raise ValueError("coefficients must be the object returned by /calibrate.")
         fields = cls.__dataclass_fields__
-        return cls(**{k: v for k, v in d.items() if k in fields})
+        kw = {k: v for k, v in d.items() if k in fields}
+        for k in NUMERIC_FIELDS:
+            v = kw.get(k)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not np.isfinite(v)):
+                raise ValueError(f"coefficients.{k} must be a number.")
+        if not isinstance(kw.get("n_days", 0), int):
+            raise ValueError("coefficients.n_days must be an integer.")
+        if kw.get("pooling", "median") not in POOLING:
+            raise ValueError(f"coefficients.pooling must be one of {POOLING}.")
+        cal = cls(**kw)
+        if (cal.ghi_slope is None) != (cal.ghi_intercept is None) or (cal.cot_a is None) != (cal.cot_b is None):
+            raise ValueError("coefficients are incomplete: use the object returned by /calibrate.")
+        if cal.ghi_slope is None and cal.cot_a is None:
+            raise ValueError("coefficients contain no GHI or COT model.")
+        return cal
 
 
 def pool_with_counts(records: pd.DataFrame, method: str = "median") -> pd.DataFrame:
@@ -101,6 +124,36 @@ def _exp_decay(x, a, b):
     return a * np.exp(b * x)
 
 
+def _fit_line(x, y):
+    r = linregress(x, y)
+    return (lambda z: r.slope * z + r.intercept), (float(r.slope), float(r.intercept))
+
+
+def _fit_exp(x, y):
+    (a, b), _ = curve_fit(_exp_decay, x, y, p0=[float(np.max(y)), -0.3], maxfev=20000)
+    return (lambda z: _exp_decay(z, a, b)), (float(a), float(b))
+
+
+def _blocked_cv(x: np.ndarray, y: np.ndarray, fitter) -> np.ndarray | None:
+    """Out-of-sample predictions from contiguous folds (keeps seasons together)."""
+    n = len(x)
+    if n < 2 * CV_FOLDS:
+        return None
+    pred = np.full(n, np.nan)
+    for idx in np.array_split(np.arange(n), CV_FOLDS):
+        train = np.setdiff1d(np.arange(n), idx)
+        try:
+            f, _ = fitter(x[train], y[train])
+        except (RuntimeError, ValueError):
+            return None
+        pred[idx] = f(x[idx])
+    return pred
+
+
+def _r2(y, pred) -> float:
+    return float(1 - np.sum((y - pred) ** 2) / np.sum((y - np.mean(y)) ** 2))
+
+
 def calibrate(gen: pd.Series, reference: pd.DataFrame, source: str = "user",
               pooling: str = "median", n_systems: pd.Series | None = None) -> Calibration:
     """Fit GHI and/or COT models on days where both generation and reference exist.
@@ -115,37 +168,36 @@ def calibrate(gen: pd.Series, reference: pd.DataFrame, source: str = "user",
     if n_systems is not None:
         cal.median_systems_per_day = float(n_systems.reindex(data.index).median())
 
+    def fit(d: pd.DataFrame, col: str, fitter):
+        x, y = d["gen"].to_numpy(float), d[col].to_numpy(float)
+        try:
+            f, params = fitter(x, y)
+        except (RuntimeError, ValueError):
+            return None
+        cv = _blocked_cv(x, y, fitter)
+        err = y - (cv if cv is not None else f(x))
+        dof = 0 if cv is not None else len(params)
+        return params, _r2(y, f(x)), (_r2(y, cv) if cv is not None else None), float(np.std(err, ddof=dof))
+
+    def widen(d: pd.DataFrame):
+        lo, hi = float(d["gen"].min()), float(d["gen"].max())
+        cal.gen_min = lo if cal.gen_min is None else min(cal.gen_min, lo)
+        cal.gen_max = hi if cal.gen_max is None else max(cal.gen_max, hi)
+        cal.n_days = max(cal.n_days, len(d))
+
     if "ghi" in data:
         d = data[["gen", "ghi"]].dropna()
         d = d[d["ghi"] >= 0]
-        if len(d) >= MIN_DAYS:
-            r = linregress(d["gen"], d["ghi"])
-            resid = d["ghi"] - (r.slope * d["gen"] + r.intercept)
-            cal.ghi_slope, cal.ghi_intercept = float(r.slope), float(r.intercept)
-            cal.ghi_r2 = float(r.rvalue ** 2)
-            cal.ghi_resid_std = float(resid.std(ddof=2))
-            cal.n_days = len(d)
-            cal.gen_min, cal.gen_max = float(d["gen"].min()), float(d["gen"].max())
+        if len(d) >= MIN_DAYS and (res := fit(d, "ghi", _fit_line)):
+            (cal.ghi_slope, cal.ghi_intercept), cal.ghi_r2, cal.ghi_r2_cv, cal.ghi_resid_std = res
+            widen(d)
 
     if "cot" in data:
         d = data[["gen", "cot"]].dropna()
         d = d[(d["cot"] >= 0) & (d["cot"] <= COT_MAX)]
-        if len(d) >= MIN_DAYS:
-            try:
-                (a, b), _ = curve_fit(_exp_decay, d["gen"].values, d["cot"].values,
-                                      p0=[float(d["cot"].max()), -0.3], maxfev=20000)
-            except RuntimeError:
-                a = b = None
-            if a is not None:
-                pred = _exp_decay(d["gen"].values, a, b)
-                resid = d["cot"].values - pred
-                cal.cot_a, cal.cot_b = float(a), float(b)
-                cal.cot_r2 = float(1 - np.sum(resid ** 2) / np.sum((d["cot"] - d["cot"].mean()) ** 2))
-                cal.cot_resid_std = float(np.std(resid, ddof=2))
-                cal.n_days = max(cal.n_days, len(d))
-                lo, hi = float(d["gen"].min()), float(d["gen"].max())
-                cal.gen_min = lo if cal.gen_min is None else min(cal.gen_min, lo)
-                cal.gen_max = hi if cal.gen_max is None else max(cal.gen_max, hi)
+        if len(d) >= MIN_DAYS and (res := fit(d, "cot", _fit_exp)):
+            (cal.cot_a, cal.cot_b), cal.cot_r2, cal.cot_r2_cv, cal.cot_resid_std = res
+            widen(d)
 
     if cal.ghi_slope is None and cal.cot_a is None:
         raise ValueError(
@@ -161,7 +213,7 @@ def _in_range(gen: pd.Series, cal: Calibration) -> pd.Series:
 
 
 def estimate_ghi(gen: pd.Series, cal: Calibration) -> pd.DataFrame:
-    """Daily GHI estimate (kWh/m2/day) with a 95% prediction band."""
+    """Daily GHI estimate (kWh/m2/day) with a 95% band from out-of-sample errors."""
     if cal.ghi_slope is None:
         raise ValueError("Calibration has no GHI model.")
     est = (cal.ghi_slope * gen + cal.ghi_intercept).clip(lower=0)

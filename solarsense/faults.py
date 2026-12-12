@@ -8,8 +8,11 @@ fault such as dust, wiring, shading, line losses or a transformer trip.
 Method
 - Each system's daily generation (kWh/kWp) is divided by the median of the
   *other* systems that day, so a system never sets its own baseline.
-- The ratio is scaled by the system's own typical ratio, because panels
-  differ a little in baseline.
+- Panels differ a little, so each ratio is scaled by the system's typical
+  ratio to its peers (``typical_ratio``, its median). If that typical level
+  is itself below ``threshold`` (the system underperforms all the time, or
+  for most of the period), it is not scaled away: the system is judged
+  against its peers directly, so persistent and long faults are flagged.
 - A rolling median over ``window`` reports smooths single cloudy or missed
   days; runs of at least ``min_days`` below ``threshold`` are flagged.
 - A report of **zero while peers generate** is kept as an outage (ratio 0),
@@ -39,10 +42,12 @@ def _wide(records: pd.DataFrame) -> pd.DataFrame:
     if (df["gen"] < 0).any():
         raise ValueError("Generation cannot be negative.")
     df["date"] = pd.to_datetime(df["date"]).dt.normalize()
+    if df.duplicated(["date", "system_id"]).any():
+        raise ValueError("Duplicate records: each system may report once per day.")
     return df.pivot_table(index="date", columns="system_id", values="gen", aggfunc="mean").sort_index()
 
 
-def peer_ratios(records: pd.DataFrame) -> pd.DataFrame:
+def peer_ratios(records: pd.DataFrame, threshold: float = 0.6) -> pd.DataFrame:
     """Wide table: date index, one column per system, output relative to peers (1 = normal, 0 = outage).
 
     ``records`` has columns date, system_id, gen (kWh/kWp).
@@ -58,7 +63,9 @@ def peer_ratios(records: pd.DataFrame) -> pd.DataFrame:
         usable = (others.notna().sum(axis=1) >= MIN_PEERS) & (peer >= MIN_PEER_GEN)
         ratio = (wide[s] / peer).where(usable)
         typical = ratio[ratio > 0].median()
-        out[s] = ratio / typical if typical and not np.isnan(typical) else ratio
+        ok = typical is not None and not np.isnan(typical) and typical >= threshold
+        out[s] = ratio / typical if ok else ratio
+        out.attrs.setdefault("typical", {})[s] = None if np.isnan(typical) else round(float(typical), 3)
     return out
 
 
@@ -73,7 +80,8 @@ def check_faults(records: pd.DataFrame, threshold: float = 0.6, window: int = 7,
     - summary: counts used to judge how much to trust the result
     """
     wide = _wide(records)
-    ratios = peer_ratios(records)
+    ratios = peer_ratios(records, threshold)
+    typical = ratios.attrs.get("typical", {})
     flags, systems = [], []
     for s in ratios.columns:
         reports = int(wide[s].notna().sum())
@@ -81,7 +89,8 @@ def check_faults(records: pd.DataFrame, threshold: float = 0.6, window: int = 7,
         outage_days = int((r == 0).sum())
         if reports < min_reports:
             systems.append({"system_id": s, "status": "insufficient_data", "reports": reports,
-                            "days_compared": len(r), "outage_days": outage_days})
+                            "days_compared": len(r), "outage_days": outage_days,
+                            "typical_ratio": typical.get(s)})
             continue
         low = (r.rolling(window, center=True, min_periods=3).median() < threshold).to_numpy()
         n_flags, start = 0, None
@@ -96,7 +105,8 @@ def check_faults(records: pd.DataFrame, threshold: float = 0.6, window: int = 7,
                     n_flags += 1
                 start = None
         systems.append({"system_id": s, "status": "flagged" if n_flags else "ok", "reports": reports,
-                        "days_compared": len(r), "outage_days": outage_days})
+                        "days_compared": len(r), "outage_days": outage_days,
+                            "typical_ratio": typical.get(s)})
     reporting = wide.notna().sum(axis=1)
     summary = {
         "systems": int(wide.shape[1]),
