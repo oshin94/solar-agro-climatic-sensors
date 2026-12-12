@@ -56,7 +56,7 @@ With the server running, `python examples/api_demo.py` in a second terminal runs
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "sans-serif", "lineColor": "#9CA3AF"}}}%%
 flowchart LR
     G["Daily generation<br/>(kWh/kWp, nearby systems)"]:::input --> P["Compare with<br/>neighbours"]:::step --> F["faults"]:::output
-    G --> M["Pool per day (median)<br/>skip faulty days"]:::step --> C["Calibrate once per area<br/>(NASA POWER or own sensor)"]:::step --> S["ghi · cot"]:::output
+    G --> M["Pool per day (median)<br/>skip sustained faults"]:::step --> C["Calibrate once per area<br/>(NASA POWER or own sensor)"]:::step --> S["ghi · cot"]:::output
     E["Daily pumping energy<br/>(kWh)"]:::input --> X["× conversion factor<br/>(m³ per kWh)"]:::step --> W["groundwater"]:::output
     classDef input fill:#FDE7C4,stroke:#D97706,color:#1F2937
     classDef step fill:#FFFFFF,stroke:#B8BEC6,color:#1F2937
@@ -71,9 +71,9 @@ flowchart LR
 
 MAD (median absolute deviation) is a robust spread that a fault barely inflates. The approach follows peer-based PV monitoring such as [SolarClique](https://doi.org/10.1145/3209811.3209860), with the neighbours' median in place of a trained model.
 
-![On a cloudy day all five panels drop together, which is weather; on a sunny day only P4 drops, well below its neighbours' median, which is a fault alert](docs/figures/fault_detection.png)
+![Over 30 days five nearby panels rise and fall together, dipping together in a cloudy spell (weather, no alert); from day 21 P4 drops to under half while its neighbours keep rising, raising a fault alert](docs/figures/fault_detection.png)
 
-Problems that hit every neighbour at once, such as an area-wide grid outage, show no difference between systems, so look for them in the neighbours' own drop instead. Sustained flags are left out of the GHI/COT pool; single days are not, as they are often local weather.
+Problems that hit every neighbour at once, such as an area-wide grid outage, show no difference between systems; these are best caught from grid or feeder records. Sustained flags are left out of the GHI/COT pool; single days are not, as they are often local weather.
 
 **GHI and COT.** Generation from several systems is pooled into one value per day and fitted once against irradiance and cloud data for the area: GHI rises linearly with generation, COT falls exponentially. In the study, pooling gave better estimates than single panels:
 
@@ -83,7 +83,7 @@ Problems that hit every neighbour at once, such as an area-wide grid outage, sho
 
 ## What you can build
 
-- **Maintenance alerts** that tell farmers when their panel falls behind neighbours, before income is lost.
+- **Maintenance alerts** that tell farmers as soon as their panel falls behind its neighbours.
 - **Village-scale GHI and cloud data**, where weather stations are sparse and satellite grids span 11–110 km.
 - **Groundwater accounting** per pump or village for water boards and farmer groups, without flow meters.
 - **Dashboards** for scheme operators and utilities showing which systems need a visit.
@@ -132,12 +132,12 @@ At least 10 overlapping days are needed; 25+ recommended.
 | Setting | Default | Meaning |
 |---|---|---|
 | `pooling` | `median` | how systems are combined per day for GHI/COT: `median` (most robust), `mean` or `max` |
-| `exclude_faulty` | `true` | leave flagged fault periods out of the pool |
-| `fault_daily_k` | `3.0` | single-day rule: below the system's median − 3 × MAD of daily shares ; `null` turns it off |
+| `exclude_faulty` | `true` | leave sustained fault periods out of the pool (single-day alerts stay in) |
+| `fault_daily_k` | `3.0` | single-day rule: below the system's median − 3 × MAD of daily shares; `null` turns it off |
 | `fault_daily_min_loss` | `0.3` | single-day rule: the day must also be 30%+ below the system's usual share |
-| `fault_threshold` | `0.6` | fixed rule: flag below 60% of the neighbours' output… |
-| `fault_adaptive_k` | `3.5` | adaptive rule: flag below the system's median − 3.5 × MAD; `null` turns it off |
-| `fault_min_days` | `5` | …for at least 5 consecutive reports (fixed and adaptive rules) |
+| `fault_threshold` | `0.6` | fixed rule: below 60% of the neighbours' output |
+| `fault_adaptive_k` | `3.5` | adaptive rule: below the system's median − 3.5 × MAD; `null` turns it off |
+| `fault_min_days` | `5` | fixed and adaptive rules: low for at least 5 consecutive reports |
 | `fault_min_reports` | `25` | systems with fewer reports are not assessed, but still serve as peers |
 
 </details>
@@ -167,9 +167,13 @@ Pump fields: `depth_to_water_m` (pumping water level), `extra_head_m` (lift abov
 {
   "faults": {
     "summary": {"systems": 5, "days": 362, "median_systems_per_day": 5.0, "days_with_too_few_peers": 0},
-    "systems": [{"system_id": "P4", "status": "flagged", "reports": 362, "days_compared": 350,
+    "systems": [{"system_id": "P3", "status": "alert", "reports": 362, "days_compared": 352,
+                 "outage_days": 0, "typical_ratio": 1.072, "adaptive_floor": 0.511, "daily_floor": 0.179},
+                {"system_id": "P4", "status": "flagged", "reports": 362, "days_compared": 350,
                  "outage_days": 0, "typical_ratio": 1.059, "adaptive_floor": 0.604, "daily_floor": 0.315}],
-    "flags": [{"system_id": "P4", "start": "2025-01-10", "end": "2025-01-21", "days": 12, "reports": 12,
+    "flags": [{"system_id": "P3", "start": "2024-06-23", "end": "2024-06-23", "days": 1, "reports": 1,
+               "mean_ratio": 0.18, "rule": "single_day"},
+              {"system_id": "P4", "start": "2025-01-10", "end": "2025-01-21", "days": 12, "reports": 12,
                "mean_ratio": 0.48, "rule": "both"}]
   },
   "calibration": {"ghi_slope": 0.967, "ghi_intercept": 1.537, "ghi_r2": 0.755, "ghi_r2_cv": 0.72,
@@ -185,7 +189,7 @@ Pump fields: `depth_to_water_m` (pumping water level), `extra_head_m` (lift abov
     "daily": ["..."]
   },
   "warnings": [],
-  "notes": ["ghi/cot: 12 system-day(s) inside flagged fault periods were left out of the pool.", "..."]
+  "notes": ["ghi/cot: 24 system-day(s) inside flagged fault periods were left out of the pool.", "..."]
 }
 ```
 
@@ -305,10 +309,10 @@ SolarSense grew out of fieldwork with farmers in Gujarat's Suryashakti Kisan Yoj
 Methods, data and discussion are in the papers:
 
 - Choudhury, Pradhan, Rathod and Yadav. 2026. *Beyond Irrigation: Exploring Digital Practices and Agro-Climatic Sensing in Farmer-Managed Solar Infrastructure.* IndiaHCI 2026. [doi:10.1145/3860640.3860643](https://doi.org/10.1145/3860640.3860643)
-- *Insights from Farmer-Managed Decentralized Solar Irrigation Systems.* CHI EA 2026. [doi:10.1145/3772363.3798971](https://doi.org/10.1145/3772363.3798971)
+- Choudhury, Rathod and Yadav. 2026. *Insights from Farmer-Managed Decentralized Solar Irrigation Systems.* CHI EA 2026. [doi:10.1145/3772363.3798971](https://doi.org/10.1145/3772363.3798971)
 - Alam, Pavelic, Sikka et al. 2023. *Energy consumption as a proxy to estimate groundwater abstraction in irrigation.* Groundwater for Sustainable Development. [doi:10.1016/j.gsd.2023.101035](https://doi.org/10.1016/j.gsd.2023.101035)
 
-**Reproducing the analysis:** `pip install -r requirements.txt`, then run `analysis.ipynb` (outputs go to `results/`). It runs on the demo data, which shows how the method works but is not evidence; see [data/README.md](data/README.md). In the paper's original notebook, the COT cross-validation rows for mean and max pooling used each other's models; the code here corrects this, and GHI and median COT results are unaffected.
+**Reproducing the analysis:** `pip install -r requirements.txt` (the notebook's dependencies; the package itself installs with `pip install -e .`), then run `analysis.ipynb` (outputs go to `results/`). It runs on the demo data, which shows how the method works but is not evidence; see [data/README.md](data/README.md). In the paper's original notebook, the COT cross-validation rows for mean and max pooling used each other's models; the code here corrects this, and GHI and median COT results are unaffected.
 
 ## Citation and licence
 
