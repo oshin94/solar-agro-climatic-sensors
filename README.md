@@ -6,10 +6,10 @@ Send daily energy figures, choose what you want back, and get estimates with unc
 
 | Ask for | You send | You get |
 |---|---|---|
-| `faults` | daily generation (kWh/kWp) from 3+ nearby systems | periods where a system underperforms its peers (dust, wiring, shading, grid trips) |
-| `ghi` | daily generation (kWh/kWp) + a calibration | daily solar irradiance, kWh/m²/day, with a 95% band |
-| `cot` | daily generation (kWh/kWp) + a calibration | daily cloud optical thickness, directional (cloudier vs clearer) |
-| `groundwater` | daily **pumping energy consumed** (kWh) + a conversion factor or pump details | water pumped, m³, with a low–high range |
+| `faults` | daily generation (kWh/kWp) from 3+ nearby systems (5+ recommended) | a status for every system and the periods where one underperforms its peers (dust, wiring, shading, grid trips, outages) |
+| `ghi` | daily generation (kWh/kWp), ideally from several systems, + a calibration | daily solar irradiance, kWh/m²/day, with a 95% band and a confidence label |
+| `cot` | same as `ghi` | daily cloud optical thickness, directional (cloudier vs clearer) |
+| `groundwater` | daily **pumping energy consumed** (kWh) + a conversion factor, aquifer and pump size, or pump details | water pumped, m³, with a low–high range |
 
 Calibration is automatic: give a location and the API fetches NASA POWER satellite data for that grid cell, so it works in any region without reusing another place's numbers.
 
@@ -82,25 +82,38 @@ curl -X POST http://127.0.0.1:8000/estimate -H "Content-Type: application/json" 
 
 Only the inputs for the outputs you ask for are needed.
 
-| Field | Used by | Notes |
-|---|---|---|
-| `generation` | `faults`, `ghi`, `cot` | daily generation divided by installed capacity (kWh/kWp); `system_id` is any pseudonymous label |
-| `calibration` | `ghi`, `cot` | exactly one of `reference`, `location` or `coefficients` (below) |
-| `consumption` | `groundwater` | energy the pump **consumed** each day (kWh), not generation or export |
-| `groundwater` | `groundwater` | a measured `cf_m3_per_kwh` (preferred, optional `cf_low`/`cf_high`) or a `pump` spec |
-| `fault_threshold`, `fault_min_days` | `faults` | defaults 0.6 and 5: flag runs of 5+ days below 60% of peers |
+| Field | Used by | Default | Notes |
+|---|---|---|---|
+| `generation` | `faults`, `ghi`, `cot` | | daily generation divided by installed capacity (kWh/kWp), one record per system per day. Send `0` for a day with no output; leave out days with no report. `system_id` is any pseudonymous label |
+| `pooling` | `ghi`, `cot` | `median` | how systems are combined per day: `median`, `mean` or `max` |
+| `exclude_faulty` | `ghi`, `cot` | `true` | leave flagged fault periods out of the pool (with 3+ systems) |
+| `calibration` | `ghi`, `cot` | | exactly one of `reference`, `location` or `coefficients` (below) |
+| `fault_threshold` | `faults` | `0.6` | flag when output stays below this share of peers |
+| `fault_min_days` | `faults` | `5` | shortest run of low days to flag |
+| `fault_min_reports` | `faults` | `25` | systems with fewer reports are not assessed (they still act as peers) |
+| `consumption` | `groundwater` | | energy the pump **consumed** each day (kWh), not generation or export |
+| `groundwater` | `groundwater` | | exactly one of `cf_m3_per_kwh`, `reference` or `pump` (below) |
+
+### Pooling: send several nearby systems
+
+Both fault detection and the weather estimates work best when several nearby systems of the same kind report together:
+
+- **Faults** compare each system with the median of the *other* systems that day, so weather cancels out and a local drop stands out. At least 3 systems are needed and 5 or more are recommended, as the benefit of extra peers levels off at about five. A day is judged only when at least 2 other systems report and they generate at least 1 kWh/kWp. A reported `0` while peers generate counts as an outage.
+- **GHI and COT** are estimated from the pooled daily value. In the study, pooling fitted irradiance better than any single panel (R² 0.76 vs 0.54–0.72), and the median was the most robust. Days inside flagged fault periods are left out of the pool, so a dusty panel does not drag the estimate down.
+- **Every pooled day reports `n_systems` and `confidence`:** `high` (5+ systems), `medium` (3–4), `low` (2) or `single` (1). A single system still works, but the response warns that nothing was pooled.
 
 **Calibration options**
 
 - `location`: latitude and longitude; NASA POWER data is fetched automatically (coordinates are rounded to a 0.5° grid first).
 - `reference`: your own daily `ghi` and/or `cot` (a pyranometer, weather station or other satellite product).
-- `coefficients`: saved from an earlier `/calibrate` call for the same place, so no reference data is needed again.
+- `coefficients`: saved from an earlier `/calibrate` call for the same place, so no reference data is needed again. They record the pooling method and pool size used; the response warns if a later request differs.
 
-Calibration needs at least 10 overlapping days. Each estimate is marked `in_calibration_range` so days outside the range seen in fitting can be treated with care.
+Calibration needs at least 10 overlapping days, and 25 or more are recommended. Each estimate is marked `in_calibration_range` so days outside the range seen in fitting can be treated with care.
 
 **Groundwater options**
 
-- **Measured conversion factor** (m³ per kWh), from a flow-meter check, local survey or a published study for a comparable pump and aquifer.
+- **Measured conversion factor** `cf_m3_per_kwh` (best), with optional `cf_low`/`cf_high`, from a flow-meter check on the pump or a local survey.
+- **Published reference** `{"aquifer": "alluvial" | "hard_rock", "pump_hp": 7.5}`: the average factors Alam et al. (2023) report for Gujarat, falling with pump size (hard rock about 6.0 m³/kWh at 3 HP to 4.7 at 7.5 HP; alluvial 9.4 at 10 HP to 4.7 at 20 HP). A starting point for similar settings, with a wide range and a warning.
 - **Pump physics:** `CF = η · 3.6×10⁶ / (ρ · g · H)` from total head `H` (or depth to water plus extra head) and wire-to-water efficiency `η`. If `η` is not given, a wide assumed range (0.30–0.50) is used and the response says so.
 
 ### Response
@@ -109,19 +122,31 @@ Shortened, from the demo data:
 
 ```json
 {
-  "faults": [{"system_id": "P4", "start": "2025-01-10", "end": "2025-01-21", "days": 12, "mean_ratio": 0.45}],
-  "calibration": {"ghi_slope": 0.956, "ghi_intercept": 1.593, "ghi_r2": 0.763, "n_days": 362, "source": "user"},
-  "ghi": [{"date": "2024-06-22", "ghi": 4.77, "ghi_low": 3.39, "ghi_high": 6.16, "in_calibration_range": true}],
+  "faults": {
+    "summary": {"systems": 5, "days": 362, "median_systems_per_day": 5.0, "days_with_too_few_peers": 0},
+    "systems": [{"system_id": "P4", "status": "flagged", "reports": 362, "days_compared": 350, "outage_days": 0}],
+    "flags": [{"system_id": "P4", "start": "2025-01-10", "end": "2025-01-21", "days": 12, "mean_ratio": 0.45}]
+  },
+  "calibration": {"ghi_slope": 0.957, "ghi_intercept": 1.589, "ghi_r2": 0.764, "n_days": 362,
+                  "pooling": "median", "median_systems_per_day": 5.0, "source": "user"},
+  "ghi": [{"date": "2024-06-22", "ghi": 4.77, "ghi_low": 3.38, "ghi_high": 6.15,
+           "in_calibration_range": true, "n_systems": 5, "confidence": "high"}],
   "groundwater": {
     "method": {"method": "physics", "head_m": 45.0, "cf_m3_per_kwh": 3.262, "cf_range": [2.854, 3.67]},
     "totals": [{"system_id": "P1", "abstraction_m3": 14444.4, "abstraction_low_m3": 12638.8, "abstraction_high_m3": 16249.9}],
     "daily": ["..."]
   },
-  "notes": ["groundwater: needs pumping energy consumed, not generation; ..."]
+  "warnings": [],
+  "notes": ["ghi/cot: 12 system-day(s) inside flagged fault periods were left out of the pool.", "..."]
 }
 ```
 
-Every response includes plain-language `notes` on how to read the results. Missing or inconsistent inputs return HTTP 422 with a message saying what is needed.
+Every response has two plain-language lists:
+
+- **`warnings`**: anything that lowers trust in this result, such as too few systems, a single unpooled system, too few calibration days, days outside the calibration range, coefficients fitted with different pooling, an assumed pump efficiency or a published groundwater factor.
+- **`notes`**: how to read the results, such as what was pooled, what was left out and what each output means.
+
+Fault `status` is `ok`, `flagged` or `insufficient_data` (fewer than `fault_min_reports` reports), so an empty `flags` list always means "checked and fine", never "not checked". Missing or inconsistent inputs return HTTP 422 with a message saying what is needed.
 
 ## Use as a Python library
 
@@ -131,23 +156,25 @@ pip install -e .
 
 ```python
 import pandas as pd
-from solarsense import (PumpSpec, calibrate, estimate_abstraction, estimate_ghi,
-                        flag_underperformance, pool_generation)
+from solarsense import (PumpSpec, calibrate, check_faults, estimate_abstraction, estimate_ghi,
+                        pool_with_counts, reference_cf)
 from solarsense.nasa import fetch_power
 
 # records: one row per system per day, e.g.
 #   date        system_id  gen      (gen = kWh/kWp; the API calls this field gen_kwh_per_kwp)
 #   2024-06-22  P1         4.40
 records = pd.read_csv("my_generation.csv")
-flags = flag_underperformance(records)     # needs 3+ systems
-gen = pool_generation(records)             # daily median across systems
+flags, systems, summary = check_faults(records)        # needs 3+ systems, 5+ recommended
+pooled = pool_with_counts(records, method="median")   # gen, n_systems, confidence per day
 ref = fetch_power(22.5, 72.5, "2024-06-22", "2025-06-18")
-cal = calibrate(gen, ref)
-ghi = estimate_ghi(gen, cal)
+cal = calibrate(pooled["gen"], ref, pooling="median", n_systems=pooled["n_systems"])
+ghi = estimate_ghi(pooled["gen"], cal)
 
 # energy_kwh: daily pumping energy (pandas Series indexed by date)
 water, info = estimate_abstraction(energy_kwh, pump=PumpSpec(depth_to_water_m=40, efficiency=0.4))
 water, info = estimate_abstraction(energy_kwh, cf=2.0, cf_low=1.6, cf_high=2.4)   # measured factor
+cf, lo, hi, _ = reference_cf("hard_rock", pump_hp=5)                               # published reference
+water, info = estimate_abstraction(energy_kwh, cf=cf, cf_low=lo, cf_high=hi)
 ```
 
 ## Bring your own data
@@ -221,9 +248,9 @@ Please run `pytest` before opening a pull request.
 ```
 analysis.ipynb                 reproduces the paper's analysis, plus groundwater
 solarsense/                    installable library and REST API
-  faults.py                    peer comparison and underperformance flags
-  sensing.py                   pooling, local calibration, GHI and COT estimates
-  groundwater.py               energy-to-water conversion (measured CF or pump physics)
+  faults.py                    peer comparison: per-system status, outages and flags
+  sensing.py                   pooling with confidence, local calibration, GHI and COT
+  groundwater.py               energy-to-water conversion (measured, published or physics factor)
   nasa.py                      NASA POWER fetch, coordinates snapped to a coarse grid
   api.py                       FastAPI app: /health, /calibrate, /estimate
 src/
@@ -374,7 +401,7 @@ Then set `GEN_PATH` and `NASA_PATH` in the notebook's first cell. For a MODIS cl
 - **Validation:** Monte Carlo cross-validation randomly splits days 70:30, fits on training days and scores held-out days by R², RMSE and MAE, repeated N times.
 - **Spatial matching:** all panels are compared to the satellite grid cell that contains them. Satellite data is coarser than the panel network, so the fits test day-to-day tracking, not spatial detail.
 - **Uncertainty (API):** GHI and COT bands are ±1.96 × the residual standard deviation from calibration, an approximate 95% prediction band.
-- **Groundwater:** water (m³) = pumping energy (kWh) × conversion factor (m³/kWh); the physics factor (see [API reference](#api-reference)) uses ρ = 1000 kg/m³ and g = 9.81 m/s². Alam et al. (2023) found energy-based estimates of moderate accuracy in Gujarat, closer in alluvial than hard-rock aquifers, so field-checked local factors are preferred.
+- **Groundwater:** water (m³) = pumping energy (kWh) × conversion factor (m³/kWh); the published and physics factors (see [API reference](#api-reference)) uses ρ = 1000 kg/m³ and g = 9.81 m/s². Alam et al. (2023) found the factor depends on pump horsepower, well characteristics, groundwater level and pump age, with modelled abstraction matching observations at R² ≈ 0.92 (alluvial) and ≈ 0.69 (hard rock). Field-checked local factors are therefore preferred, and estimates are most dependable summed over seasons and many wells.
 
 ## Citation and licence
 

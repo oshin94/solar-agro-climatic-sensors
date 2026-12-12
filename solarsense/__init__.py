@@ -5,10 +5,12 @@ from the energy data that solar pumps and panels already record.
 
 See the README for the method, its limits and the REST API.
 """
-from .faults import flag_underperformance, peer_ratios
-from .sensing import Calibration, calibrate, estimate_cot, estimate_ghi, pool_generation
+from .faults import check_faults, flag_underperformance, peer_ratios
+from .sensing import (Calibration, calibrate, estimate_cot, estimate_ghi, pool_generation,
+                      pool_with_counts)
 from .groundwater import (
     PumpSpec,
+    reference_cf,
     abstraction_from_cf,
     abstraction_from_pump,
     conversion_factor,
@@ -16,7 +18,9 @@ from .groundwater import (
 )
 
 __all__ = [
+    "check_faults",
     "flag_underperformance",
+    "pool_with_counts",
     "peer_ratios",
     "Calibration",
     "calibrate",
@@ -24,6 +28,7 @@ __all__ = [
     "estimate_cot",
     "pool_generation",
     "PumpSpec",
+    "reference_cf",
     "conversion_factor",
     "abstraction_from_cf",
     "abstraction_from_pump",

@@ -19,10 +19,11 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, model_validator
 
 from . import __version__
-from .faults import flag_underperformance
-from .groundwater import PumpSpec, estimate_abstraction
+from .faults import MIN_SYSTEMS, RECOMMENDED_SYSTEMS, check_faults, flagged_mask
+from .groundwater import REFERENCE_FIT_R2, PumpSpec, estimate_abstraction, reference_cf
 from .nasa import fetch_power
-from .sensing import Calibration, calibrate, estimate_cot, estimate_ghi, pool_generation
+from .sensing import (POOLING, RECOMMENDED_DAYS, Calibration, calibrate, estimate_cot, estimate_ghi,
+                      pool_with_counts)
 
 app = FastAPI(
     title="solarsense",
@@ -42,7 +43,8 @@ Output = Literal["faults", "ghi", "cot", "groundwater"]
 
 class GenerationRecord(BaseModel):
     date: date
-    gen_kwh_per_kwp: float = Field(description="Daily generation divided by installed capacity (kWh/kWp).")
+    gen_kwh_per_kwp: float = Field(ge=0, description="Daily generation divided by installed capacity (kWh/kWp). "
+                                         "Send 0 for a day the system produced nothing; omit days with no report.")
     system_id: str = Field("system", description="Any pseudonymous label. Never send names or phone numbers.")
 
 
@@ -87,18 +89,24 @@ class PumpInput(BaseModel):
     efficiency_high: float | None = Field(None, gt=0, le=1)
 
 
+class ReferenceCFInput(BaseModel):
+    aquifer: Literal["alluvial", "hard_rock"]
+    pump_hp: float = Field(gt=0, description="Pump rating in horsepower.")
+
+
 class GroundwaterInput(BaseModel):
-    """A measured conversion factor (preferred) or a pump spec for the physics method."""
+    """Exactly one of: a measured conversion factor (best), a published reference, or a pump spec."""
 
     cf_m3_per_kwh: float | None = Field(None, gt=0)
     cf_low: float | None = Field(None, gt=0)
     cf_high: float | None = Field(None, gt=0)
+    reference: ReferenceCFInput | None = None
     pump: PumpInput | None = None
 
     @model_validator(mode="after")
     def one_method(self):
-        if (self.cf_m3_per_kwh is None) == (self.pump is None):
-            raise ValueError("Give either cf_m3_per_kwh or pump, not both.")
+        if sum(x is not None for x in (self.cf_m3_per_kwh, self.reference, self.pump)) != 1:
+            raise ValueError("Give exactly one of cf_m3_per_kwh, reference or pump.")
         return self
 
 
@@ -108,8 +116,13 @@ class EstimateRequest(BaseModel):
     calibration: CalibrationInput | None = None
     consumption: list[ConsumptionRecord] | None = None
     groundwater: GroundwaterInput | None = None
+    pooling: Literal["median", "mean", "max"] = Field(
+        "median", description="How systems are combined per day for ghi/cot. Median is the most robust.")
+    exclude_faulty: bool = Field(
+        True, description="Leave flagged fault periods out of the ghi/cot pool (needs 3+ systems).")
     fault_threshold: float = Field(0.6, gt=0, lt=1, description="Flag when output falls below this share of peers.")
     fault_min_days: int = Field(5, ge=1, description="Minimum run of low days to flag.")
+    fault_min_reports: int = Field(25, ge=1, description="Systems with fewer reports are not assessed.")
 
     @model_validator(mode="after")
     def inputs_for_outputs(self):
@@ -131,19 +144,24 @@ class EstimateRequest(BaseModel):
 class CalibrateRequest(BaseModel):
     generation: list[GenerationRecord] = Field(min_length=1)
     calibration: CalibrationInput
+    pooling: Literal["median", "mean", "max"] = "median"
 
 
 # ---------- helpers ----------
 
-def _gen_series(records: list[GenerationRecord]) -> pd.Series:
-    df = pd.DataFrame([{"date": r.date, "gen": r.gen_kwh_per_kwp, "system_id": r.system_id} for r in records])
-    gen = pool_generation(df)
-    if gen.empty:
+def _gen_frame(records: list[GenerationRecord]) -> pd.DataFrame:
+    return pd.DataFrame([{"date": r.date, "gen": r.gen_kwh_per_kwp, "system_id": r.system_id} for r in records])
+
+
+def _pool(df: pd.DataFrame, method: str) -> pd.DataFrame:
+    pooled = pool_with_counts(df, method)
+    if pooled.empty:
         raise HTTPException(422, "No positive generation values.")
-    return gen
+    return pooled
 
 
-def _calibration(gen: pd.Series, c: CalibrationInput) -> Calibration:
+def _calibration(pooled: pd.DataFrame, c: CalibrationInput, pooling: str) -> Calibration:
+    gen = pooled["gen"]
     try:
         if c.coefficients is not None:
             cal = Calibration.from_dict(c.coefficients)
@@ -152,9 +170,9 @@ def _calibration(gen: pd.Series, c: CalibrationInput) -> Calibration:
         if c.location is not None:
             ref = fetch_power(c.location.lat, c.location.lon,
                               str(gen.index.min().date()), str(gen.index.max().date()))
-            return calibrate(gen, ref, source="nasa_power")
+            return calibrate(gen, ref, source="nasa_power", pooling=pooling, n_systems=pooled["n_systems"])
         ref = pd.DataFrame([r.model_dump() for r in c.reference])
-        return calibrate(gen, ref, source="user")
+        return calibrate(gen, ref, source="user", pooling=pooling, n_systems=pooled["n_systems"])
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
     except (OSError, RuntimeError) as e:
@@ -178,58 +196,120 @@ def health():
 @app.post("/calibrate")
 def calibrate_endpoint(req: CalibrateRequest):
     """Fit GHI/COT coefficients for a place. Reuse them later via calibration.coefficients."""
-    gen = _gen_series(req.generation)
-    return {"calibration": _calibration(gen, req.calibration).to_dict()}
+    pooled = _pool(_gen_frame(req.generation), req.pooling)
+    cal = _calibration(pooled, req.calibration, req.pooling)
+    warnings = _calibration_warnings(cal)
+    return {"calibration": cal.to_dict(), "warnings": warnings}
+
+
+def _calibration_warnings(cal: Calibration) -> list[str]:
+    w = []
+    if cal.n_days < RECOMMENDED_DAYS:
+        w.append(f"calibration: only {cal.n_days} overlapping days; {RECOMMENDED_DAYS}+ are recommended.")
+    if cal.median_systems_per_day is not None and cal.median_systems_per_day < MIN_SYSTEMS:
+        w.append(f"calibration: fitted on a median of {cal.median_systems_per_day:g} system(s) per day; "
+                 f"pooling {RECOMMENDED_SYSTEMS}+ systems gives more reliable coefficients.")
+    return w
 
 
 @app.post("/estimate")
 def estimate(req: EstimateRequest):
     """Return the requested outputs: any of faults, ghi, cot, groundwater."""
-    resp: dict = {"outputs": req.outputs, "notes": []}
+    resp: dict = {"outputs": req.outputs, "warnings": [], "notes": []}
+    warn, note = resp["warnings"].append, resp["notes"].append
+    gen_df = _gen_frame(req.generation) if req.generation else None
+    n_sys = int(gen_df["system_id"].nunique()) if gen_df is not None else 0
 
-    if "faults" in req.outputs:
-        recs = pd.DataFrame([{"date": r.date, "gen": r.gen_kwh_per_kwp, "system_id": r.system_id}
-                             for r in req.generation])
+    flags = None
+    if "faults" in req.outputs or ({"ghi", "cot"} & set(req.outputs) and req.exclude_faulty and n_sys >= MIN_SYSTEMS):
         try:
-            flags = flag_underperformance(recs, threshold=req.fault_threshold, min_days=req.fault_min_days)
+            flags, systems, summary = check_faults(gen_df, threshold=req.fault_threshold,
+                                                   min_days=req.fault_min_days, min_reports=req.fault_min_reports)
         except ValueError as e:
             raise HTTPException(422, f"faults: {e}") from e
-        for c in ("start", "end"):
-            flags[c] = pd.to_datetime(flags[c]).dt.strftime("%Y-%m-%d")
-        resp["faults"] = flags.to_dict("records")
-        resp["notes"].append("faults: each flag is a period of sustained low output relative to peers; "
-                             "check it in the field before acting.")
+        if "faults" in req.outputs:
+            out = flags.copy()
+            for c in ("start", "end"):
+                out[c] = pd.to_datetime(out[c]).dt.strftime("%Y-%m-%d")
+            resp["faults"] = {"summary": summary, "systems": systems.to_dict("records"),
+                              "flags": out.to_dict("records")}
+            if n_sys < RECOMMENDED_SYSTEMS:
+                warn(f"faults: only {n_sys} systems; {RECOMMENDED_SYSTEMS}+ nearby systems are recommended "
+                     "for a stable peer baseline.")
+            skipped = systems[systems["status"] == "insufficient_data"]["system_id"].tolist()
+            if skipped:
+                warn(f"faults: not assessed (fewer than {req.fault_min_reports} reports): {', '.join(map(str, skipped))}.")
+            if summary["days_with_too_few_peers"]:
+                warn(f"faults: {summary['days_with_too_few_peers']} day(s) had fewer than 3 systems reporting "
+                     "and were not judged.")
+            if (systems["outage_days"] > 0).any():
+                note("faults: outage_days counts days a system reported 0 while peers generated.")
+            note("faults: a flag is sustained low output relative to peers; check it in the field before acting. "
+                 "Peers should be nearby systems of the same kind.")
 
     if {"ghi", "cot"} & set(req.outputs):
-        gen = _gen_series(req.generation)
-        cal = _calibration(gen, req.calibration)
+        pool_df = gen_df
+        if flags is not None and req.exclude_faulty and not flags.empty:
+            mask = flagged_mask(gen_df, flags)
+            pool_df = gen_df[~mask]
+            note(f"ghi/cot: {int(mask.sum())} system-day(s) inside flagged fault periods were left out of the pool.")
+        pooled = _pool(pool_df, req.pooling)
+        cal = _calibration(pooled, req.calibration, req.pooling)
         resp["calibration"] = cal.to_dict()
+        resp["warnings"].extend(_calibration_warnings(cal))
+        if cal.source == "supplied" and cal.pooling != req.pooling:
+            warn(f"ghi/cot: coefficients were fitted with {cal.pooling} pooling but this request uses "
+                 f"{req.pooling}; results are not comparable.")
+        if cal.source == "supplied" and cal.median_systems_per_day:
+            now = float(pooled["n_systems"].median())
+            if now < cal.median_systems_per_day / 2:
+                warn(f"ghi/cot: coefficients came from about {cal.median_systems_per_day:g} systems per day, "
+                     f"this request has about {now:g}; estimates will be noisier.")
         for name, fn in (("ghi", estimate_ghi), ("cot", estimate_cot)):
             if name not in req.outputs:
                 continue
             try:
-                table = fn(gen, cal)
+                table = fn(pooled["gen"], cal)
             except ValueError as e:
                 raise HTTPException(422, f"{name}: {e}") from e
+            table["n_systems"] = pooled["n_systems"].values
+            table["confidence"] = pooled["confidence"].values
             resp[name] = _records(table)
             if not table["in_calibration_range"].all():
-                resp["notes"].append(f"{name}: some days fall outside the calibration range; treat them with care.")
+                warn(f"{name}: {int((~table['in_calibration_range']).sum())} day(s) fall outside the "
+                     "calibration range; treat them with care.")
+        weak = int((pooled["n_systems"] < MIN_SYSTEMS).sum())
+        if n_sys == 1:
+            warn("ghi/cot: a single system was sent, so nothing is pooled. Pooling 5+ nearby systems "
+                 "gave clearly better fits in the paper (R² 0.76 vs 0.54-0.72 for single panels).")
+        elif weak:
+            warn(f"ghi/cot: {weak} day(s) rest on fewer than 3 systems (confidence 'low' or 'single').")
+        note(f"ghi/cot: systems are pooled per day by {req.pooling}; each day shows n_systems and confidence "
+             "(high 5+, medium 3-4, low 2, single 1).")
         if "cot" in req.outputs:
-            resp["notes"].append("cot is directional (cloudier vs clearer), not a precise value.")
+            note("cot is directional (cloudier vs clearer), not a precise value.")
         if cal.source == "nasa_power":
-            resp["notes"].append("Calibrated against NASA POWER satellite data for the grid cell.")
+            note("Calibrated against NASA POWER satellite data for the grid cell.")
 
     if "groundwater" in req.outputs:
         gw = req.groundwater
         pump = PumpSpec(**gw.pump.model_dump()) if gw.pump else None
+        cf, cf_low, cf_high = gw.cf_m3_per_kwh, gw.cf_low, gw.cf_high
+        if gw.reference is not None:
+            try:
+                cf, cf_low, cf_high, outside = reference_cf(gw.reference.aquifer, gw.reference.pump_hp)
+            except ValueError as e:
+                raise HTTPException(422, f"groundwater: {e}") from e
+            if outside:
+                warn(f"groundwater: {gw.reference.pump_hp:g} HP is outside the pump sizes in the published "
+                     f"reference for {gw.reference.aquifer}; the nearest value was used.")
         cons = pd.DataFrame([r.model_dump() for r in req.consumption])
         cons["date"] = pd.to_datetime(cons["date"])
         daily, totals, info = [], [], None
         try:
             for sid, g in cons.groupby("system_id"):
                 energy = g.groupby("date")["energy_kwh"].sum()
-                table, info = estimate_abstraction(energy, cf=gw.cf_m3_per_kwh, cf_low=gw.cf_low,
-                                                   cf_high=gw.cf_high, pump=pump)
+                table, info = estimate_abstraction(energy, cf=cf, cf_low=cf_low, cf_high=cf_high, pump=pump)
                 table.insert(0, "system_id", sid)
                 daily.append(table)
                 totals.append({"system_id": sid,
@@ -244,9 +324,21 @@ def estimate(req: EstimateRequest):
             "totals": totals,
             "daily": _records(pd.concat(daily)),
         }
+        if gw.reference is not None:
+            info["method"] = "published_reference"
+            info["source"] = "Alam et al. 2023, doi:10.1016/j.gsd.2023.101035 (Gujarat)"
+            resp["groundwater"]["method"].update(method="published_reference", source=info["source"],
+                                                 aquifer=gw.reference.aquifer, pump_hp=gw.reference.pump_hp)
+            warn("groundwater: using published average factors from two Gujarat sites "
+                 f"(model fit R² {REFERENCE_FIT_R2[gw.reference.aquifer]} for {gw.reference.aquifer}); "
+                 "the range spans the published averages for that aquifer. Check against a flow meter "
+                 "on a few pumps before relying on it elsewhere.")
+        elif gw.pump is not None:
+            note("groundwater: physics-based factor; a measured factor from a flow-meter check is more reliable.")
         if info.get("efficiency_assumed"):
-            resp["notes"].append("groundwater: pump efficiency was not given, so a wide assumed range "
-                                 "(0.30-0.50) was used. Supply a measured value for a tighter estimate.")
-        resp["notes"].append("groundwater: needs pumping energy consumed, not generation; accuracy is "
-                             "moderate and usually better in alluvial than hard-rock aquifers.")
+            warn("groundwater: pump efficiency was not given, so a wide assumed range "
+                 "(0.30-0.50) was used. Supply a measured value for a tighter estimate.")
+        note("groundwater: needs pumping energy consumed, not generation. Energy-based estimates have moderate "
+             "accuracy (better in alluvial than hard-rock aquifers) and are most dependable summed over "
+             "seasons and many wells.")
     return resp

@@ -193,10 +193,101 @@ def test_faults_endpoint(client, demo):
     long, _ = demo
     r = client.post("/estimate", json={"outputs": ["faults"], "generation": _gen_records(long)})
     assert r.status_code == 200, r.text
-    assert any(f["system_id"] == "P4" and f["start"].startswith("2025-01") for f in r.json()["faults"])
+    faults = r.json()["faults"]
+    assert any(f["system_id"] == "P4" and f["start"].startswith("2025-01") for f in faults["flags"])
+    status = {x["system_id"]: x["status"] for x in faults["systems"]}
+    assert status["P4"] == "flagged" and len(status) == 5
+    assert faults["summary"]["systems"] == 5
 
 
 def test_faults_need_three_systems(client):
     gen = [{"date": f"2025-01-{d:02d}", "gen_kwh_per_kwp": 4.0, "system_id": s}
            for d in range(1, 20) for s in ("A", "B")]
     assert client.post("/estimate", json={"outputs": ["faults"], "generation": gen}).status_code == 422
+
+
+# ---------- pooling, confidence and warnings ----------
+
+def _synthetic(n_sys=5, days=40, zero=None):
+    rows = []
+    for d in pd.date_range("2025-01-01", periods=days):
+        base = 4 + np.sin(d.dayofyear)
+        for i in range(n_sys):
+            g = base * (1 + 0.02 * i)
+            if zero and f"S{i}" == zero[0] and zero[1] <= d.day <= zero[2]:
+                g = 0.0
+            rows.append({"date": d, "system_id": f"S{i}", "gen": g})
+    return pd.DataFrame(rows)
+
+
+def test_zero_while_peers_generate_is_an_outage():
+    from solarsense import check_faults
+    flags, systems, _ = check_faults(_synthetic(zero=("S2", 10, 20)))
+    assert (flags.system_id == "S2").any()
+    assert systems.set_index("system_id").loc["S2", "outage_days"] == 11
+
+
+def test_systems_with_few_reports_are_not_assessed():
+    from solarsense import check_faults
+    df = _synthetic(days=40)
+    df = df[~((df.system_id == "S0") & (df.date > "2025-01-10"))]
+    _, systems, _ = check_faults(df)
+    assert systems.set_index("system_id").loc["S0", "status"] == "insufficient_data"
+
+
+def test_pool_counts_and_confidence():
+    from solarsense import pool_with_counts
+    df = _synthetic(n_sys=2, days=3)
+    pooled = pool_with_counts(df, "max")
+    assert (pooled.n_systems == 2).all() and (pooled.confidence == "low").all()
+    with pytest.raises(ValueError):
+        pool_with_counts(df, "sum")
+
+
+def _reference(ref):
+    return [{"date": d.strftime("%Y-%m-%d"), "ghi": g, "cot": c} for d, g, c in zip(ref["date"], ref["ghi"], ref["cot"])]
+
+
+def test_ghi_rows_carry_pool_size_and_single_system_warns(client, demo):
+    long, ref = demo
+    r = client.post("/estimate", json={"outputs": ["ghi"], "generation": _gen_records(long[long.system_id == "P1"]),
+                                       "calibration": {"reference": _reference(ref)}})
+    body = r.json()
+    assert body["ghi"][0]["n_systems"] == 1 and body["ghi"][0]["confidence"] == "single"
+    assert any("single system" in w for w in body["warnings"])
+
+
+def test_faulty_days_left_out_of_pool(client, demo):
+    long, ref = demo
+    r = client.post("/estimate", json={"outputs": ["ghi"], "generation": _gen_records(long),
+                                       "calibration": {"reference": _reference(ref)}, "pooling": "mean"})
+    body = r.json()
+    assert body["calibration"]["pooling"] == "mean"
+    assert any("left out of the pool" in n for n in body["notes"])
+    jan = [x for x in body["ghi"] if x["date"] == "2025-01-15"][0]
+    assert jan["n_systems"] == 4
+
+
+def test_supplied_coefficients_pooling_mismatch_warns(client, demo):
+    long, ref = demo
+    cal = client.post("/calibrate", json={"generation": _gen_records(long), "pooling": "max",
+                                          "calibration": {"reference": _reference(ref)}}).json()["calibration"]
+    r = client.post("/estimate", json={"outputs": ["ghi"], "generation": _gen_records(long, 30),
+                                       "calibration": {"coefficients": cal}})
+    assert any("not comparable" in w for w in r.json()["warnings"])
+
+
+def test_reference_conversion_factor():
+    from solarsense import reference_cf
+    cf, lo, hi, outside = reference_cf("alluvial", 15)
+    assert cf == pytest.approx(7.05) and (lo, hi) == (4.7, 9.4) and not outside
+    assert reference_cf("hard_rock", 10)[3] is True
+
+
+def test_groundwater_reference_endpoint(client):
+    cons = pd.read_csv(DATA / "sample_consumption.csv").head(30)
+    r = client.post("/estimate", json={"outputs": ["groundwater"], "consumption": cons.to_dict("records"),
+                                       "groundwater": {"reference": {"aquifer": "hard_rock", "pump_hp": 5}}})
+    body = r.json()
+    assert body["groundwater"]["method"]["method"] == "published_reference"
+    assert any("flow meter" in w for w in body["warnings"])

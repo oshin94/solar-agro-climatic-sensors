@@ -8,11 +8,14 @@ found it gives low-cost estimates of moderate accuracy, better in alluvial
 than in hard-rock aquifers. The link is a conversion factor (CF): cubic
 metres of water per kWh of energy consumed.
 
-Two ways to get the CF:
+Three ways to get the CF, best first:
 
 1. Measured / empirical (preferred): supply a CF from a local survey,
    a flow-meter check or a published study for a comparable pump and aquifer.
-2. Physics-based: from total head and wire-to-water efficiency,
+2. Published reference: the average CFs Alam et al. report for Gujarat by
+   aquifer type and pump size (see ``REFERENCE_CF``), interpolated by
+   horsepower. Only a starting point for similar settings.
+3. Physics-based: from total head and wire-to-water efficiency,
 
        CF = eta * 3.6e6 / (rho * g * H)   [m3 per kWh]
 
@@ -36,6 +39,32 @@ J_PER_KWH = 3.6e6
 # An assumption that gives a wide, honest range; replace it with a measured
 # value for the pump wherever possible.
 DEFAULT_EFFICIENCY_RANGE = (0.30, 0.50)
+
+
+# Average CF (m3/kWh) by pump horsepower, from the abstract of Alam et al.
+# (2023), two sites in Gujarat. CF falls as pump size rises.
+REFERENCE_CF = {
+    "hard_rock": ((3.0, 6.0), (7.5, 4.7)),
+    "alluvial": ((10.0, 9.4), (20.0, 4.7)),
+}
+REFERENCE_FIT_R2 = {"alluvial": 0.92, "hard_rock": 0.69}  # model vs observed abstraction
+
+
+def reference_cf(aquifer: str, pump_hp: float) -> tuple[float, float, float, bool]:
+    """(cf, cf_low, cf_high, outside_published_range) from the published averages.
+
+    The range spans the published averages for that aquifer type, because the
+    source gives class averages, not the spread around them.
+    """
+    if aquifer not in REFERENCE_CF:
+        raise ValueError(f"aquifer must be one of {tuple(REFERENCE_CF)}.")
+    if pump_hp <= 0:
+        raise ValueError("pump_hp must be positive.")
+    (h1, c1), (h2, c2) = REFERENCE_CF[aquifer]
+    outside = not h1 <= pump_hp <= h2
+    hp = min(max(pump_hp, h1), h2)
+    cf = c1 + (c2 - c1) * (hp - h1) / (h2 - h1)
+    return cf, min(c1, c2), max(c1, c2), outside
 
 
 @dataclass

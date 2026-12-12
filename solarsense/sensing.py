@@ -6,8 +6,12 @@ Models, as in the IndiaHCI 2026 paper:
     COT = a * exp(b * Gen)         (exponential decay)
 
 Gen is daily generation normalised by installed capacity (kWh per kWp).
-When several systems report, their daily median is used, which fitted
-irradiance better than any single panel in the paper.
+
+Pooling: when several systems report, they are combined per day (median by
+default; mean or max also available, as in the paper). Pooled models fitted
+irradiance better than any single panel (R2 up to 0.76 vs 0.54-0.72), and
+the median was the most robust in cross-validation. Each pooled day carries
+the number of systems behind it and a confidence label.
 
 The coefficients depend on place, season and panel set-up, so they must be
 fitted locally: either against reference data the user supplies, or against
@@ -24,8 +28,21 @@ from scipy.optimize import curve_fit
 from scipy.stats import linregress
 
 COT_MAX = 70.0  # cloud optical thickness above this is treated as unreliable
-MIN_DAYS = 10   # fewer calibration days than this is refused
+MIN_DAYS = 10            # fewer calibration days than this is refused
+RECOMMENDED_DAYS = 25    # paper's minimum data points per participant
+POOLING = ("median", "mean", "max")
 Z95 = 1.96
+
+
+def confidence(n_systems: int) -> str:
+    """Label for how many systems stand behind a pooled day."""
+    if n_systems >= 5:
+        return "high"
+    if n_systems >= 3:
+        return "medium"
+    if n_systems == 2:
+        return "low"
+    return "single"
 
 
 @dataclass
@@ -44,6 +61,8 @@ class Calibration:
     gen_min: float | None = None          # calibration range of Gen (kWh/kWp)
     gen_max: float | None = None
     source: str = "user"                  # "user", "nasa_power" or "supplied"
+    pooling: str = "median"
+    median_systems_per_day: float | None = None
 
     def to_dict(self) -> dict:
         return {k: (None if v is None else (round(v, 6) if isinstance(v, float) else v))
@@ -55,24 +74,35 @@ class Calibration:
         return cls(**{k: v for k, v in d.items() if k in fields})
 
 
-def pool_generation(records: pd.DataFrame) -> pd.Series:
-    """Daily median generation across systems.
+def pool_with_counts(records: pd.DataFrame, method: str = "median") -> pd.DataFrame:
+    """Daily pooled generation with ``n_systems`` and ``confidence`` per day.
 
     ``records`` has columns ``date`` and ``gen`` (kWh/kWp), optionally
-    ``system_id``. Zero and negative values are treated as missing (a report
-    of zero usually means an outage, not a dark day).
+    ``system_id``. Zero values are left out of the pool: a zero usually means
+    an outage, not a dark day (peer comparison reports those as faults).
     """
+    if method not in POOLING:
+        raise ValueError(f"pooling must be one of {POOLING}.")
     df = records.copy()
     df["date"] = pd.to_datetime(df["date"]).dt.normalize()
     df = df[df["gen"] > 0]
-    return df.groupby("date")["gen"].median().rename("gen")
+    g = df.groupby("date")["gen"]
+    out = pd.DataFrame({"gen": getattr(g, method)(), "n_systems": g.count()})
+    out["confidence"] = out["n_systems"].map(confidence)
+    return out
+
+
+def pool_generation(records: pd.DataFrame, method: str = "median") -> pd.Series:
+    """Daily pooled generation across systems (median by default)."""
+    return pool_with_counts(records, method)["gen"]
 
 
 def _exp_decay(x, a, b):
     return a * np.exp(b * x)
 
 
-def calibrate(gen: pd.Series, reference: pd.DataFrame, source: str = "user") -> Calibration:
+def calibrate(gen: pd.Series, reference: pd.DataFrame, source: str = "user",
+              pooling: str = "median", n_systems: pd.Series | None = None) -> Calibration:
     """Fit GHI and/or COT models on days where both generation and reference exist.
 
     ``gen``: daily generation indexed by date (from ``pool_generation``).
@@ -81,7 +111,9 @@ def calibrate(gen: pd.Series, reference: pd.DataFrame, source: str = "user") -> 
     ref = reference.copy()
     ref["date"] = pd.to_datetime(ref["date"]).dt.normalize()
     data = ref.set_index("date").join(gen, how="inner")
-    cal = Calibration(source=source)
+    cal = Calibration(source=source, pooling=pooling)
+    if n_systems is not None:
+        cal.median_systems_per_day = float(n_systems.reindex(data.index).median())
 
     if "ghi" in data:
         d = data[["gen", "ghi"]].dropna()
