@@ -413,3 +413,84 @@ def test_library_estimate_matches_api(client):
                                          "groundwater": {"reference": {"aquifer": "alluvial"}}}).json()
     assert lib["groundwater"]["area_total"] == api["groundwater"]["area_total"]
     assert lib["warnings"] == api["warnings"]
+
+
+def _noisy(fn, days=90, noise=0.05, seed=0):
+    rng = np.random.default_rng(seed)
+    return pd.DataFrame([{"date": d, "system_id": f"S{i}", "gen": 4.0 * fn(i, k) * (1 + rng.normal(0, noise))}
+                         for k, d in enumerate(pd.date_range("2025-01-01", periods=days)) for i in range(5)])
+
+
+def test_adaptive_rule_catches_drop_above_fixed_threshold():
+    from solarsense import check_faults
+    df = _noisy(lambda i, k: 0.75 if i == 0 and 40 <= k < 52 else 1)
+    flags, systems, _ = check_faults(df)
+    assert (flags["rule"] == "adaptive").any()
+    assert check_faults(df, adaptive_k=None)[0].empty            # fixed threshold alone misses it
+    assert systems["adaptive_floor"].notna().all()
+
+
+def test_quiet_on_healthy_systems_and_demo_sustained_flags(demo):
+    from solarsense import check_faults
+    assert check_faults(_noisy(lambda i, k: 1))[0].empty
+    long, _ = demo
+    flags = check_faults(long)[0]
+    sustained = flags[flags["rule"] != "single_day"]
+    p4 = sustained[sustained["system_id"] == "P4"].iloc[0]
+    assert (p4["start"], p4["end"], p4["rule"]) == (pd.Timestamp("2025-01-10"), pd.Timestamp("2025-01-21"), "both")
+    assert set(sustained["system_id"]) <= {"P2", "P4"}  # P2 runs ~84% of peers and dips below 60% twice
+
+
+def test_api_fault_rule_field(client, demo):
+    long, _ = demo
+    body = {"outputs": ["faults"], "generation": _gen_records(long)}
+    p4 = lambda r: [f for f in r.json()["faults"]["flags"] if f["system_id"] == "P4" and f["rule"] != "single_day"][0]
+    assert p4(client.post("/estimate", json=body))["rule"] == "both"
+    assert p4(client.post("/estimate", json={**body, "fault_adaptive_k": None}))["rule"] == "threshold"
+    r = client.post("/estimate", json={**body, "fault_daily_k": None}).json()["faults"]
+    assert all(f["rule"] != "single_day" for f in r["flags"])
+
+
+def test_gradual_decline_is_flagged():
+    from solarsense import check_faults
+    flags = check_faults(_noisy(lambda i, k: 1 - 0.45 * k / 89 if i == 0 else 1))[0]
+    late = flags[(flags["system_id"] == "S0") & (flags["rule"] == "threshold")]
+    assert not late.empty and late["end"].max() == pd.Timestamp("2025-03-31")
+
+
+def test_panel_that_normally_runs_lower_is_not_flagged():
+    from solarsense import check_faults
+    assert check_faults(_noisy(lambda i, k: 0.85 if i == 0 else 1))[0].empty
+
+
+def test_small_dip_on_steady_system_is_not_flagged():
+    from solarsense import check_faults
+    assert check_faults(_noisy(lambda i, k: 0.93 if i == 0 and 40 <= k < 50 else 1, noise=0.02))[0].empty
+
+
+def test_single_bad_day_is_flagged():
+    from solarsense import check_faults
+    flags, systems, _ = check_faults(_noisy(lambda i, k: 0.4 if i == 0 and k == 30 else 1))
+    assert len(flags) == 1
+    f = flags.iloc[0]
+    assert (f["system_id"], f["start"], f["days"], f["rule"]) == ("S0", pd.Timestamp("2025-01-31"), 1, "single_day")
+    assert systems.set_index("system_id").loc["S0", "status"] == "alert"
+
+
+def test_single_day_outage_is_flagged():
+    from solarsense import check_faults
+    flags = check_faults(_noisy(lambda i, k: 0 if i == 2 and k == 10 else 1))[0]
+    assert flags[["system_id", "rule", "mean_ratio"]].values.tolist() == [["S2", "single_day", 0.0]]
+
+
+def test_days_are_calendar_days_with_gaps():
+    from solarsense import check_faults
+    df = _noisy(lambda i, k: 0.4 if i == 0 and 40 <= k < 52 else 1)
+    df = df[(df["system_id"] != "S0") | (df["date"].dt.day % 2 == 0) | (df["date"] < "2025-02-01")]
+    f = check_faults(df)[0].query("rule != 'single_day'").iloc[0]
+    assert f["days"] > f["reports"]
+
+
+def test_area_wide_drop_is_not_a_local_fault():
+    from solarsense import check_faults
+    assert check_faults(_noisy(lambda i, k: 0.3 if 40 <= k < 52 else 1))[0].empty

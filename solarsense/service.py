@@ -17,7 +17,7 @@ from typing import Iterable
 import numpy as np
 import pandas as pd
 
-from .faults import MIN_SYSTEMS, RECOMMENDED_SYSTEMS, check_faults, flagged_mask
+from .faults import ADAPTIVE_K, DAILY_K, MIN_DAILY_LOSS, MIN_SYSTEMS, RECOMMENDED_SYSTEMS, check_faults, flagged_mask
 from .groundwater import PumpSpec, estimate_abstraction, generic_cf, reference_cf
 from .nasa import fetch_power
 from .sensing import RECOMMENDED_DAYS, Calibration, calibrate, estimate_cot, estimate_ghi, pool_with_counts
@@ -115,10 +115,12 @@ def calibrate_place(generation: pd.DataFrame, pooling: str = "median", reference
 
 # ---------- outputs ----------
 
-def _faults(gen, threshold, min_days, min_reports, warn, note):
+def _faults(gen, threshold, min_days, min_reports, adaptive_k, daily_k, daily_min_loss, warn, note):
     n_sys = gen["system_id"].nunique()
     try:
-        flags, systems, summary = check_faults(gen, threshold=threshold, min_days=min_days, min_reports=min_reports)
+        flags, systems, summary = check_faults(gen, threshold=threshold, min_days=min_days, min_reports=min_reports,
+                                               adaptive_k=adaptive_k, daily_k=daily_k,
+                                               daily_min_loss=daily_min_loss)
     except ValueError as e:
         raise ValueError(f"faults: {e}") from e
     out = flags.copy()
@@ -135,9 +137,17 @@ def _faults(gen, threshold, min_days, min_reports, warn, note):
              "and were not judged.")
     if (systems["outage_days"] > 0).any():
         note("faults: outage_days counts days a system reported 0 while peers generated.")
-    note("faults: mean_ratio is output relative to the system's typical level against its peers; when "
-         f"typical_ratio is below {threshold:g} the system underperforms persistently and is compared with "
-         "its peers directly. Check flags in the field before acting.")
+    note("faults: mean_ratio is output as a share of the neighbours' median (0.45 = 45%); typical_ratio is a "
+         "system's usual share. Flags count consecutive reports (min_days); 'days' is the calendar length. "
+         "Check flags in the field before acting. Problems that hit all neighbours at once are not detectable.")
+    if adaptive_k is not None:
+        note(f"faults: rule 'threshold' = below {threshold:g} of the neighbours' output; 'adaptive' = below the "
+             f"system's own adaptive_floor (median - {adaptive_k:g} x scaled MAD), unusually low for that system; "
+             "'both' = both.")
+    if daily_k is not None:
+        note(f"faults: rule 'single_day' = one report below the system's daily_floor (median - {daily_k:g} x "
+             "scaled MAD of its daily share) or zero while peers generate. Check that day; local cloud can "
+             "also cause it. Status 'alert' means single days only.")
     result = {"summary": summary, "systems": _records_plain(systems), "flags": _records_plain(out)}
     return result, flags
 
@@ -151,6 +161,8 @@ def _records_plain(df: pd.DataFrame) -> list[dict]:
 def _sensing(gen, outputs, pooling, flags, exclude_faulty, cal_args, warn, note, resp):
     n_sys = gen["system_id"].nunique()
     pool_df = gen
+    if flags is not None:
+        flags = flags[flags["rule"] != "single_day"]  # single low days are often local cloud, i.e. real weather
     if flags is not None and exclude_faulty and not flags.empty:
         mask = flagged_mask(gen, flags)
         pool_df = gen[~mask]
@@ -272,7 +284,9 @@ def estimate(outputs: Iterable[str], generation: pd.DataFrame | None = None,
              cf: float | None = None, cf_low: float | None = None, cf_high: float | None = None,
              aquifer: str | None = None, pump_hp: float | None = None, pump: PumpSpec | None = None,
              pooling: str = "median", exclude_faulty: bool = True, fault_threshold: float = 0.6,
-             fault_min_days: int = 5, fault_min_reports: int = 25) -> dict:
+             fault_min_days: int = 5, fault_min_reports: int = 25,
+             fault_adaptive_k: float | None = ADAPTIVE_K, fault_daily_k: float | None = DAILY_K,
+             fault_daily_min_loss: float = MIN_DAILY_LOSS) -> dict:
     """Return the requested outputs (any of faults, ghi, cot, groundwater) with warnings and notes."""
     outputs = list(dict.fromkeys(outputs))
     bad = set(outputs) - set(OUTPUTS)
@@ -293,7 +307,7 @@ def estimate(outputs: Iterable[str], generation: pd.DataFrame | None = None,
     if "faults" in outputs or (wants_sensing and exclude_faulty and n_sys >= MIN_SYSTEMS):
         shown = "faults" in outputs
         quiet = lambda _msg: None  # noqa: E731 - faults run only to clean the pool
-        result, flags = _faults(gen, fault_threshold, fault_min_days, fault_min_reports,
+        result, flags = _faults(gen, fault_threshold, fault_min_days, fault_min_reports, fault_adaptive_k, fault_daily_k, fault_daily_min_loss,
                                 warn if shown else quiet, note if shown else quiet)
         if shown:
             resp["faults"] = result

@@ -12,7 +12,7 @@ platform is outside this code (see the README's deployment notes).
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date  # noqa: F401 - used by pydantic in string annotations
 from typing import Literal
 
 import pandas as pd
@@ -139,9 +139,18 @@ class EstimateRequest(BaseModel):
     groundwater: GroundwaterInput | None = None
     pooling: Pooling = Field("median", description="How systems are combined per day for ghi/cot.")
     exclude_faulty: bool = Field(True, description="Leave flagged fault periods out of the ghi/cot pool.")
-    fault_threshold: float = Field(0.6, gt=0, lt=1, description="Flag below this share of normal output.")
-    fault_min_days: int = Field(5, ge=1, description="Minimum run of low days to flag.")
+    fault_threshold: float = Field(0.6, gt=0, lt=1, description="Flag below this share of the neighbours' output.")
+    fault_min_days: int = Field(5, ge=1, description="Minimum run of consecutive low reports to flag.")
     fault_min_reports: int = Field(25, ge=1, description="Systems with fewer reports are not assessed.")
+    fault_adaptive_k: float | None = Field(
+        3.5, ge=1, le=10, description="Adaptive rule: flag below the system's own median - k x scaled MAD. "
+                                      "null turns it off.")
+    fault_daily_k: float | None = Field(
+        3.0, ge=1, le=10, description="Single-day rule: flag a day below the system's median - k x scaled MAD "
+                                      "of its daily share, or zero while peers generate. null turns it off.")
+    fault_daily_min_loss: float = Field(
+        0.3, ge=0, lt=1, description="Single-day rule: the day must also be at least this far below the "
+                                     "system's usual share (0.3 = 30%).")
 
     @model_validator(mode="after")
     def inputs_for_outputs(self):
@@ -179,18 +188,25 @@ class FaultFlag(BaseModel):
     system_id: str
     start: str
     end: str
-    days: int
-    mean_ratio: float = Field(description="Output relative to the system's normal level (0.45 = 45%).")
+    days: int = Field(description="Calendar days from start to end.")
+    reports: int = Field(description="Consecutive low reports in the period.")
+    mean_ratio: float = Field(description="Output as a share of the neighbours' median (0.45 = 45%).")
+    rule: Literal["threshold", "adaptive", "both", "single_day"] = Field(
+        description="threshold: below the fixed share of the neighbours' output; adaptive: unusually low for "
+                    "this system; single_day: one unusually low day (check it).")
 
 
 class SystemStatus(BaseModel):
     system_id: str
-    status: Literal["ok", "flagged", "insufficient_data"]
+    status: Literal["ok", "alert", "flagged", "insufficient_data"] = Field(
+        description="alert: single low days only; flagged: a sustained low period.")
     reports: int
     days_compared: int
     outage_days: int
-    typical_ratio: float | None = Field(None, description="Usual output relative to peers; below the "
-                                                          "threshold means persistent underperformance.")
+    typical_ratio: float | None = Field(None, description="Usual output as a share of the neighbours' median.")
+    adaptive_floor: float | None = Field(None, description="Level below which output is unusually low for "
+                                                           "this system (median - k x scaled MAD of its share).")
+    daily_floor: float | None = Field(None, description="Single-day alert level for this system.")
 
 
 class FaultsOut(BaseModel):
@@ -294,4 +310,6 @@ def estimate(req: EstimateRequest):
     gw = (req.groundwater or GroundwaterInput()).args()
     return _run(run_estimate, req.outputs, gen, cons, **cal, **gw, pooling=req.pooling,
                 exclude_faulty=req.exclude_faulty, fault_threshold=req.fault_threshold,
-                fault_min_days=req.fault_min_days, fault_min_reports=req.fault_min_reports)
+                fault_min_days=req.fault_min_days, fault_min_reports=req.fault_min_reports,
+                fault_adaptive_k=req.fault_adaptive_k, fault_daily_k=req.fault_daily_k,
+                fault_daily_min_loss=req.fault_daily_min_loss)
